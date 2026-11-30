@@ -1,10 +1,12 @@
 # Postula
 
-API REST para registrar y dar seguimiento a postulaciones de empleo: empresas, puestos, estados, contactos, entrevistas y estadísticas.
+API REST para registrar y dar seguimiento a postulaciones de empleo: empresas, puestos, estados, contactos, entrevistas y estadísticas. Como expansión posterior a la v1, el proyecto contempla importar vacantes por URL, buscar vacantes en fuentes permitidas y preparar postulaciones asistidas con revisión humana.
 
-El objetivo del proyecto es contar con una herramienta personal para organizar la búsqueda de trabajo y, al mismo tiempo, servir como proyecto de portafolio backend construido con TypeScript, Express y PostgreSQL.
+El objetivo es contar con una herramienta personal para organizar la búsqueda de trabajo y, al mismo tiempo, servir como proyecto de portafolio backend construido con TypeScript, Express y PostgreSQL.
 
-> **Estado del proyecto:** base inicial en desarrollo. La API todavía no incluye autenticación ni CRUD de postulaciones. Por ahora solo está disponible `GET /health`. Los endpoints marcados como planificados se irán implementando por etapas.
+> **Estado del proyecto:** Semana 2 en curso. La capa de autenticación ya está implementada a nivel de servicio (bcrypt, JWT, esquemas Zod, servicio y middlewares), pero **todavía no está expuesta por HTTP**; el CRUD de postulaciones aún no existe. Por ahora el único endpoint público es `GET /health`.
+>
+> **Última actualización:** 29 de noviembre de 2026.
 
 ---
 
@@ -21,6 +23,7 @@ El objetivo del proyecto es contar con una herramienta personal para organizar l
 - [Scripts disponibles](#scripts-disponibles)
 - [Despliegue en producción](#despliegue-en-producción)
 - [Endpoints planificados](#endpoints-planificados)
+- [Visión post-v1](#visión-post-v1)
 - [Seguridad](#seguridad)
 - [Solución de problemas](#solución-de-problemas)
 - [Roadmap](#roadmap)
@@ -38,24 +41,27 @@ El objetivo del proyecto es contar con una herramienta personal para organizar l
 - Endpoint de salud `GET /health`.
 - Esquema inicial de PostgreSQL con cinco tablas.
 - PostgreSQL 18 local mediante **Docker Compose**.
-- Pool de conexiones a PostgreSQL con `pg` (aún no conectado a rutas).
+- Pool de conexiones a PostgreSQL con `pg`.
+- **Capa de autenticación**: hash con bcrypt (coste 12), firma/verificación JWT (HS256, 7 días), esquemas Zod de registro/login, servicio de registro/login/perfil y middlewares de validación, autenticación y errores.
+- Tipos de Express para `req.user`.
 - Configuración de build y ejecución en producción.
 - Despliegue de la API en **Render** y base de datos administrada en **Neon**.
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
+> La lógica de autenticación existe, pero **las rutas HTTP todavía no están montadas** en una app Express. `src/app.ts` y `src/modules/auth/routes.ts` son los siguientes pasos.
+
 ### Todavía no implementado
 
-- Registro y login de usuarios.
-- Autenticación con JWT.
+- Rutas HTTP de autenticación: `POST /auth/register`, `POST /auth/login` y `GET /me`.
+- Separación de `src/app.ts` y refactor de `src/server.ts`.
 - CRUD de postulaciones.
-- Historial de cambios de estado.
+- Cambio de estado transaccional y consulta del historial.
 - CRUD de contactos y entrevistas.
 - Filtros, paginación y estadísticas.
-- Validación de cuerpos de petición con Zod.
-- Manejo centralizado de errores.
 - Tests automatizados.
 - Documentación Swagger/OpenAPI.
 - Integración continua (CI).
+- Importación de vacantes por URL, búsqueda de vacantes y postulación asistida (fase post-v1).
 
 ---
 
@@ -67,20 +73,25 @@ Cliente HTTP (curl, navegador, frontend)
                 ▼
         Express 5 / Node.js
           src/server.ts
+       (hoy solo /health;
+        src/app.ts pendiente)
                 │
-        ┌───────┴────────┐
-        │                │
-   GET /health      (futuro) auth,
-   validación       aplicaciones,
-   de entorno       contactos...
-                         │
-                         ▼
-                 pg Pool (src/db/pool.ts)
-                         │
-                         ▼
-              PostgreSQL 18
-        Docker local / Neon producción
+        ┌───────┴──────────────────┐
+        │                          │
+  src/modules/auth         src/middleware/
+  esquemas + servicio       auth, validate, error
+  (rutas pendientes)        (listos, sin montar)
+        │
+        └──────────┐
+                   ▼
+           pg Pool (src/db/pool.ts)
+                   │
+                   ▼
+            PostgreSQL 18
+      Docker local / Neon producción
 ```
+
+La app se organizará en capas: `server.ts` arranca el proceso, `app.ts` monta Express y las rutas, los módulos contienen esquemas/servicios/rutas y el pool centraliza la conexión a PostgreSQL. Hoy `server.ts` todavía crea la app directamente y solo registra `/health`.
 
 En local, PostgreSQL corre en un contenedor de Docker. En producción, la API desplegada en Render se conecta a una base PostgreSQL administrada por Neon mediante TLS.
 
@@ -95,10 +106,10 @@ En local, PostgreSQL corre en un contenedor de Docker. En producción, la API de
 | Express 5 | Framework HTTP |
 | PostgreSQL 18 | Base de datos relacional |
 | Docker Compose | PostgreSQL local reproducible |
-| Zod 4 | Validación de variables de entorno |
+| Zod 4 | Validación de variables de entorno y cuerpos de petición |
 | `pg` | Cliente y pool de PostgreSQL |
-| bcryptjs | Hash de contraseñas (previsto para auth) |
-| jsonwebtoken | Firma y verificación de JWT (previsto para auth) |
+| bcryptjs | Hash de contraseñas (implementado) |
+| jsonwebtoken | Firma y verificación de JWT (implementado) |
 | tsx | Ejecución de TypeScript en desarrollo |
 | Vitest + Supertest | Testing (configurado, sin tests todavía) |
 
@@ -340,6 +351,20 @@ erDiagram
 
 > Regla de negocio prevista: cada cambio de `estado` en `applications` debe insertar una fila en `application_events` dentro de la misma transacción.
 
+### Modelo futuro para importación y búsqueda (no implementado)
+
+La v1 mantiene las cinco tablas actuales. Si se activa la fase post-v1, se evaluarán migraciones `002_...` con nuevas tablas, sin modificar `001_init.sql`:
+
+| Tabla propuesta | Propósito |
+|---|---|
+| `job_sources` | Fuentes permitidas: APIs oficiales, portales con términos compatibles o importación manual. |
+| `job_postings` | Vacantes importadas o guardadas: empresa, puesto, descripción, URL, ubicación, modalidad y estado. |
+| `job_searches` | Preferencias y búsquedas guardadas del usuario. |
+| `profiles` | Perfil profesional usado para generar borradores de CV/carta. |
+| `application_documents` | Documentos y versiones asociados a una postulación asistida. |
+
+El vínculo entre `job_postings` y `applications` sería opcional: una vacante puede importarse sin postularse todavía.
+
 ---
 
 ## Uso de la API
@@ -378,6 +403,15 @@ curl https://postula-gnrq.onrender.com/health
 ```
 
 > El plan gratuito de Render duerme el servicio tras un periodo de inactividad. La primera petición puede tardar entre 30 y 60 segundos.
+
+### Autenticación (en implementación)
+
+La lógica de registro, login y perfil ya existe en `src/modules/auth/`, pero las rutas HTTP aún no están montadas. Cuando se habiliten, el flujo previsto será:
+
+1. `POST /auth/register` crea el usuario y devuelve sus datos públicos.
+2. `POST /auth/login` valida las credenciales y devuelve un JWT.
+3. Las rutas protegidas reciben `Authorization: Bearer <token>`.
+4. `GET /me` devuelve el perfil del usuario autenticado.
 
 ### Códigos de estado previstos
 
@@ -498,6 +532,29 @@ Los siguientes endpoints **todavía no están implementados**. Se documentan par
 | `GET` | `/public/stats` | Estadísticas públicas sin datos personales. |
 | `GET` | `/docs` | Documentación interactiva con Swagger. |
 
+### Importación y búsqueda de vacantes (post-v1, no implementado)
+
+Estas rutas son una **visión**, no parte de la v1. La importación será manual o desde fuentes permitidas; no se hará scraping masivo ni se saltarán términos de uso.
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| `POST` | `/job-postings/import` | Importar una vacante por URL y devolver un borrador para revisión. |
+| `GET` | `/job-postings` | Buscar vacantes importadas o guardadas. |
+| `GET` | `/job-postings/:id` | Ver el detalle de una vacante. |
+| `POST` | `/job-postings/:id/applications` | Crear una postulación vinculada a la vacante. |
+
+### Postulación asistida (post-v1, no implementado)
+
+La API prepara borradores y checklist; la persona revisa, edita, descarga y envía. **No** hay envío automático, login en portales ni almacenamiento de credenciales.
+
+| Método | Ruta | Descripción |
+|---|---|---|
+| `POST` | `/applications/:id/assisted-application` | Crear o actualizar el borrador de CV/carta y checklist. |
+| `GET` | `/applications/:id/assisted-application` | Obtener borrador, documentos y checklist. |
+| `GET` | `/applications/:id/documents` | Listar documentos de la postulación. |
+| `POST` | `/applications/:id/documents` | Guardar un documento o una nueva versión. |
+| `DELETE` | `/applications/:id/documents/:docId` | Eliminar un documento. |
+
 ### Filtros previstos para `GET /applications`
 
 - `estado`
@@ -507,17 +564,37 @@ Los siguientes endpoints **todavía no están implementados**. Se documentan par
 - `limit` (máximo 100)
 - `cursor` (paginación keyset)
 
+Para `GET /job-postings` (post-v1), los filtros previstos son: `q`, `empresa`, `modalidad`, `ubicacion`, `fuente`, `desde`, `limit` y `cursor`.
+
+---
+
+## Visión post-v1
+
+La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará después de `v1.0.0`, sin cambiar el esquema actual ni retrasar el portafolio:
+
+1. **Importar vacantes por URL** — la persona pega el enlace de una vacante; la API obtiene y normaliza los datos, y devuelve un borrador para confirmar. Solo fuentes permitidas o enlaces proporcionados por el usuario; nada de scraping masivo.
+2. **Buscar vacantes** — búsqueda sobre vacantes importadas/guardadas y, si existe una API oficial, sobre esa fuente. Filtros por texto, empresa, modalidad, ubicación y fecha. No es una bolsa de trabajo ni un recolector indiscriminado.
+3. **Postulación asistida** — borradores de CV/carta, checklist de preguntas y documentos por postulación. La persona revisa, edita y envía manualmente.
+
+**Fuera de alcance:** envío automático a portales, scraping que viole términos de uso, login con credenciales de portales, CAPTCHA/2FA, almacenamiento de contraseñas de terceros y postulaciones masivas automáticas.
+
+**Orden propuesto:** cerrar v1 (auth, CRUD, historial, contactos, entrevistas, tests, docs) → importar vacante por URL → buscar vacantes → postulación asistida. El orden y los tags se ajustarán al cerrar `v1.0.0`.
+
 ---
 
 ## Seguridad
 
 - `.env` está ignorado por Git; solo se versiona `.env.example` con valores de ejemplo.
 - Los secretos locales y los de producción son distintos.
-- Las contraseñas se guardarán con **bcrypt** (`bcryptjs`), nunca en texto plano.
-- La autenticación usará **JWT** firmado con `JWT_SECRET`.
+- Las contraseñas se guardan con **bcrypt** (`bcryptjs`, coste 12), nunca en texto plano. La contraseña original nunca se devuelve en las respuestas.
+- La autenticación usa **JWT HS256** firmado con `JWT_SECRET`, con expiración de 7 días. El payload solo contiene el `sub` (UUID del usuario), no datos sensibles.
+- El login responderá con el mismo error para correo inexistente y contraseña incorrecta, para no revelar qué cuentas existen.
+- Las consultas de postulaciones filtrarán por `user_id`; un recurso de otro usuario responderá `404` para no revelar su existencia.
 - PostgreSQL local se publica solo en `127.0.0.1`, no en toda la red.
 - La conexión a Neon en producción usa TLS (`sslmode=require`).
-- La API aún no tiene autenticación; no debe usarse para almacenar datos reales hasta que esa capa esté implementada.
+- La capa de auth existe, pero **las rutas HTTP aún no están montadas**; no debe usarse para almacenar datos reales hasta cerrar auth y CRUD.
+- La importación por URL deberá validar esquema y host, bloquear direcciones internas/privadas, aplicar timeouts y limitar el tamaño de respuesta para reducir riesgos de SSRF.
+- La postulación asistida no almacenará credenciales de portales ni enviará solicitudes automáticamente.
 
 Si un secreto se filtra:
 
@@ -594,13 +671,15 @@ La suite todavía no está implementada. El script queda preparado para cuando s
 | Etapa | Estado | Contenido |
 |---|---|---|
 | Semana 1 | Completada | Repositorio, TypeScript, Express, `/health`, PostgreSQL local, Neon, Render y tag `v0.1.0`. |
-| Semana 2 | En curso | Pool de conexiones, autenticación con bcrypt + JWT y CRUD de postulaciones. |
+| Semana 2 | En curso | Pool y base de auth completados (bcrypt, JWT, Zod, servicio y middlewares); faltan rutas HTTP y CRUD de postulaciones. |
 | Semana 3 | Pendiente | Historial de estados, contactos, entrevistas y tests. |
 | Semana 4 | Pendiente | Filtros, paginación keyset, índices y estadísticas. |
 | Semana 5 | Pendiente | Swagger, CI, README final, video y tag `v1.0.0`. |
 | Semana 6 | Pendiente | Sitio web con Astro. |
 | Semana 7 | Pendiente | Refactor y mejoras de TypeScript. |
 | Semana 8 | Pendiente | Uso real, retroalimentación y ajustes. |
+| Semana 9 | Pendiente | Aplicar + iterar; bitácora de aprendizaje. |
+| Post-v1 | Opcional | Importar vacantes por URL, buscar vacantes en fuentes permitidas y postulación asistida; orden y tags por definir tras `v1.0.0`. |
 
 ---
 
