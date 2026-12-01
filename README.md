@@ -4,7 +4,7 @@ API REST para registrar y dar seguimiento a postulaciones de empleo: empresas, p
 
 El objetivo es contar con una herramienta personal para organizar la búsqueda de trabajo y, al mismo tiempo, servir como proyecto de portafolio backend construido con TypeScript, Express y PostgreSQL.
 
-> **Estado del proyecto:** Semana 2 en curso. La capa de autenticación ya está implementada a nivel de servicio (bcrypt, JWT, esquemas Zod, servicio y middlewares), pero **todavía no está expuesta por HTTP**; el CRUD de postulaciones aún no existe. Por ahora el único endpoint público es `GET /health`.
+> **Estado del proyecto:** Semana 2 en curso. La autenticación ya está implementada y expuesta por HTTP con bcrypt + JWT; falta el CRUD de postulaciones. Están disponibles `GET /health`, `GET /ready`, `POST /auth/register`, `POST /auth/login` y `GET /me`.
 >
 > **Última actualización:** 29 de noviembre de 2026.
 
@@ -43,17 +43,19 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - PostgreSQL 18 local mediante **Docker Compose**.
 - Pool de conexiones a PostgreSQL con `pg`.
 - **Capa de autenticación**: hash con bcrypt (coste 12), firma/verificación JWT (HS256, 7 días), esquemas Zod de registro/login, servicio de registro/login/perfil y middlewares de validación, autenticación y errores.
+- **Endpoints HTTP de auth**: `POST /auth/register`, `POST /auth/login` y `GET /me`.
+- `src/app.ts` separado de `src/server.ts`, con `express.json()`, ruta 404 y manejador central de errores.
+- Helmet, `x-powered-by` desactivado, `trust proxy` y rate limiting en `/auth` (20 intentos por IP cada 15 minutos).
+- `GET /ready` para comprobar la conexión a PostgreSQL.
+- Apagado limpio con `SIGTERM`/`SIGINT` y `pool.end()`.
+- Migración `002_hardening.sql`: trigger de `updated_at`, email insensible a mayúsculas, índices y checks de integridad.
 - Tipos de Express para `req.user`.
 - Configuración de build y ejecución en producción.
 - Despliegue de la API en **Render** y base de datos administrada en **Neon**.
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
-> La lógica de autenticación existe, pero **las rutas HTTP todavía no están montadas** en una app Express. `src/app.ts` y `src/modules/auth/routes.ts` son los siguientes pasos.
-
 ### Todavía no implementado
 
-- Rutas HTTP de autenticación: `POST /auth/register`, `POST /auth/login` y `GET /me`.
-- Separación de `src/app.ts` y refactor de `src/server.ts`.
 - CRUD de postulaciones.
 - Cambio de estado transaccional y consulta del historial.
 - CRUD de contactos y entrevistas.
@@ -73,14 +75,18 @@ Cliente HTTP (curl, navegador, frontend)
                 ▼
         Express 5 / Node.js
           src/server.ts
-       (hoy solo /health;
-        src/app.ts pendiente)
+     (arranque + apagado limpio)
+                │
+                ▼
+           src/app.ts
+   (middlewares, /health, /ready,
+    /auth, /me, 404 y errores)
                 │
         ┌───────┴──────────────────┐
         │                          │
   src/modules/auth         src/middleware/
   esquemas + servicio       auth, validate, error
-  (rutas pendientes)        (listos, sin montar)
+  + rutas HTTP
         │
         └──────────┐
                    ▼
@@ -91,7 +97,7 @@ Cliente HTTP (curl, navegador, frontend)
       Docker local / Neon producción
 ```
 
-La app se organizará en capas: `server.ts` arranca el proceso, `app.ts` monta Express y las rutas, los módulos contienen esquemas/servicios/rutas y el pool centraliza la conexión a PostgreSQL. Hoy `server.ts` todavía crea la app directamente y solo registra `/health`.
+La app está separada en capas: `server.ts` arranca el proceso y gestiona `SIGTERM`/`SIGINT`; `app.ts` monta Express, los middlewares y las rutas; los módulos contienen esquemas, servicios y rutas; y el pool centraliza la conexión a PostgreSQL.
 
 En local, PostgreSQL corre en un contenedor de Docker. En producción, la API desplegada en Render se conecta a una base PostgreSQL administrada por Neon mediante TLS.
 
@@ -110,6 +116,8 @@ En local, PostgreSQL corre en un contenedor de Docker. En producción, la API de
 | `pg` | Cliente y pool de PostgreSQL |
 | bcryptjs | Hash de contraseñas (implementado) |
 | jsonwebtoken | Firma y verificación de JWT (implementado) |
+| Helmet | Cabeceras HTTP de seguridad |
+| express-rate-limit | Límite de intentos en `/auth` |
 | tsx | Ejecución de TypeScript en desarrollo |
 | Vitest + Supertest | Testing (configurado, sin tests todavía) |
 
@@ -191,16 +199,18 @@ docker compose logs db
 
 El contenedor usa PostgreSQL 18 y guarda los datos en el volumen `postula_postula_pgdata`. El puerto se publica solo en `127.0.0.1:5432`.
 
-### 5. Aplicar la migración inicial
+### 5. Aplicar las migraciones
 
 ```bash
 docker compose exec -T db psql -U postula -d postula < src/db/migrations/001_init.sql
+docker compose exec -T db psql -U postula -d postula < src/db/migrations/002_hardening.sql
 ```
 
 En PowerShell, la redirección `<` no funciona igual; usa:
 
 ```powershell
 Get-Content src/db/migrations/001_init.sql | docker compose exec -T db psql -U postula -d postula
+Get-Content src/db/migrations/002_hardening.sql | docker compose exec -T db psql -U postula -d postula
 ```
 
 Verifica que se crearon las tablas:
@@ -219,7 +229,7 @@ Deberías ver:
  interviews
 ```
 
-> La migración **no es idempotente**. Si intentas aplicarla dos veces, fallará porque las tablas ya existen. Para reiniciar la base desde cero puedes usar `docker compose down -v` y volver a levantarla, pero **ese comando borra todos los datos locales**.
+> Las migraciones **no son idempotentes**. Si intentas aplicarlas dos veces, fallarán porque las tablas, índices o constraints ya existen. Para reiniciar la base desde cero puedes usar `docker compose down -v` y volver a levantarla, pero **ese comando borra todos los datos locales**.
 
 ### 6. Verificar tipos
 
@@ -314,7 +324,7 @@ No publiques esta cadena. Configúrala directamente en las variables de entorno 
 
 ## Base de datos
 
-La migración `src/db/migrations/001_init.sql` crea el esquema inicial.
+La migración `src/db/migrations/001_init.sql` crea el esquema inicial y `src/db/migrations/002_hardening.sql` agrega el trigger de `updated_at`, el índice de email insensible a mayúsculas, índices faltantes y checks de integridad.
 
 ```mermaid
 erDiagram
@@ -346,7 +356,10 @@ erDiagram
 - `application_events.id` usa `bigserial` porque es un historial interno.
 - Las fechas con hora usan `timestamptz` (UTC). `aplicado_en` usa `date` porque solo importa el día.
 - Las relaciones usan `ON DELETE CASCADE`: al borrar un usuario se borran sus postulaciones y, en cascada, sus eventos, contactos y entrevistas.
-- Los `CHECK` de la base rechazan estados, modalidades o resultados inválidos.
+- Los `CHECK` de la base rechazan estados, modalidades, resultados y salarios inválidos.
+- `users.email` es único sin distinguir mayúsculas/minúsculas mediante un índice sobre `lower(email)`.
+- `applications.updated_at` se actualiza automáticamente con el trigger `applications_set_updated_at`.
+- `contacts(application_id)` tiene índice propio y `applications(user_id, created_at DESC, id DESC)` queda listo para paginación keyset.
 - Los índices están pensados para listar postulaciones recientes, filtrar por estado y consultar el historial y las entrevistas.
 
 > Regla de negocio prevista: cada cambio de `estado` en `applications` debe insertar una fila en `application_events` dentro de la misma transacción.
@@ -404,27 +417,59 @@ curl https://postula-gnrq.onrender.com/health
 
 > El plan gratuito de Render duerme el servicio tras un periodo de inactividad. La primera petición puede tardar entre 30 y 60 segundos.
 
-### Autenticación (en implementación)
+### `GET /ready`
 
-La lógica de registro, login y perfil ya existe en `src/modules/auth/`, pero las rutas HTTP aún no están montadas. Cuando se habiliten, el flujo previsto será:
+Comprueba que la API puede hablar con PostgreSQL con `SELECT 1`.
 
-1. `POST /auth/register` crea el usuario y devuelve sus datos públicos.
-2. `POST /auth/login` valida las credenciales y devuelve un JWT.
-3. Las rutas protegidas reciben `Authorization: Bearer <token>`.
-4. `GET /me` devuelve el perfil del usuario autenticado.
+**Respuesta `200 OK`:**
 
-### Códigos de estado previstos
+```json
+{ "status": "ready" }
+```
+
+Si la base no responde, devuelve `503` con `{ "status": "not_ready" }`.
+
+### Autenticación
+
+La autenticación ya está disponible:
+
+| Método | Ruta | Respuesta |
+|---|---|---|
+| `POST` | `/auth/register` | `201` con `{ user }`. |
+| `POST` | `/auth/login` | `200` con `{ token, user }`. |
+| `GET` | `/me` | `200` con `{ user }`; requiere `Authorization: Bearer <token>`. |
+
+Ejemplo de registro y login:
+
+```bash
+curl -X POST http://localhost:3000/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"diego@example.com","password":"Password123!","nombre":"Diego"}'
+
+curl -X POST http://localhost:3000/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"diego@example.com","password":"Password123!"}'
+```
+
+El login devuelve un JWT de 7 días. En las rutas protegidas se envía como:
+
+```text
+Authorization: Bearer <token>
+```
+
+### Códigos de estado
 
 | Código | Uso |
 |---|---|
 | `200` | Petición exitosa. |
-| `201` | Recurso creado (futuro CRUD). |
-| `400` | Datos inválidos (futuro). |
-| `401` | No autenticado (futuro). |
-| `403` | Sin permisos (futuro). |
-| `404` | Recurso no encontrado (futuro). |
-| `409` | Conflicto, por ejemplo email duplicado (futuro). |
+| `201` | Recurso creado. |
+| `400` | Datos inválidos o JSON malformado. |
+| `401` | No autenticado o credenciales inválidas. |
+| `404` | Recurso o ruta no encontrada. |
+| `409` | Conflicto, por ejemplo email duplicado. |
+| `429` | Demasiados intentos en `/auth` (20 por IP cada 15 minutos). |
 | `500` | Error interno. |
+| `503` | Base de datos no disponible en `/ready`. |
 
 ---
 
@@ -477,7 +522,7 @@ Render inyecta `PORT` automáticamente. La aplicación escucha en `0.0.0.0` para
 - PostgreSQL 18 administrado.
 - Base `neondb`, rama `main`.
 - Para la API se usa la conexión **pooled** (host con `-pooler`).
-- Para migraciones futuras se recomienda la conexión **directa**, sin `-pooler`.
+- Las migraciones `001_init.sql` y `002_hardening.sql` deben aplicarse con la conexión **directa**, sin `-pooler`, antes de usar auth en producción.
 
 ### Notas del plan gratuito
 
@@ -489,9 +534,9 @@ Render inyecta `PORT` automáticamente. La aplicación escucha en `0.0.0.0` para
 
 ## Endpoints planificados
 
-Los siguientes endpoints **todavía no están implementados**. Se documentan para dejar claro el alcance previsto; las rutas exactas pueden ajustarse durante la implementación.
+Las rutas de autenticación ya están implementadas; se incluyen como referencia. **Las demás todavía no están implementadas** y se documentan para dejar claro el alcance previsto; las rutas exactas pueden ajustarse durante la implementación.
 
-### Autenticación
+### Autenticación (implementado)
 
 | Método | Ruta | Descripción |
 |---|---|---|
@@ -588,11 +633,12 @@ La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará d
 - Los secretos locales y los de producción son distintos.
 - Las contraseñas se guardan con **bcrypt** (`bcryptjs`, coste 12), nunca en texto plano. La contraseña original nunca se devuelve en las respuestas.
 - La autenticación usa **JWT HS256** firmado con `JWT_SECRET`, con expiración de 7 días. El payload solo contiene el `sub` (UUID del usuario), no datos sensibles.
-- El login responderá con el mismo error para correo inexistente y contraseña incorrecta, para no revelar qué cuentas existen.
+- El login responde con el mismo error para correo inexistente y contraseña incorrecta, para no revelar qué cuentas existen.
+- La API ya expone auth por HTTP; no debe usarse para almacenar datos reales hasta cerrar el CRUD y los tests.
 - Las consultas de postulaciones filtrarán por `user_id`; un recurso de otro usuario responderá `404` para no revelar su existencia.
 - PostgreSQL local se publica solo en `127.0.0.1`, no en toda la red.
 - La conexión a Neon en producción usa TLS (`sslmode=require`).
-- La capa de auth existe, pero **las rutas HTTP aún no están montadas**; no debe usarse para almacenar datos reales hasta cerrar auth y CRUD.
+- `/auth` limita a 20 intentos por IP cada 15 minutos y la API aplica cabeceras de Helmet.
 - La importación por URL deberá validar esquema y host, bloquear direcciones internas/privadas, aplicar timeouts y limitar el tamaño de respuesta para reducir riesgos de SSRF.
 - La postulación asistida no almacenará credenciales de portales ni enviará solicitudes automáticamente.
 
@@ -650,7 +696,7 @@ docker compose up -d
 
 ### La migración falla porque las tablas ya existen
 
-La migración no es idempotente. No la ejecutes dos veces. Si necesitas reiniciar el esquema local, borra el volumen con `docker compose down -v` y vuelve a aplicar la migración.
+Las migraciones no son idempotentes. No las ejecutes dos veces. Si necesitas reiniciar el esquema local, borra el volumen con `docker compose down -v` y vuelve a aplicar `001_init.sql` y `002_hardening.sql`.
 
 ### `npm run dev` falla con `--env-file-if-exists`
 
@@ -671,7 +717,7 @@ La suite todavía no está implementada. El script queda preparado para cuando s
 | Etapa | Estado | Contenido |
 |---|---|---|
 | Semana 1 | Completada | Repositorio, TypeScript, Express, `/health`, PostgreSQL local, Neon, Render y tag `v0.1.0`. |
-| Semana 2 | En curso | Pool y base de auth completados (bcrypt, JWT, Zod, servicio y middlewares); faltan rutas HTTP y CRUD de postulaciones. |
+| Semana 2 | En curso | Pool y auth HTTP completados (bcrypt, JWT, Zod, rutas, `/me` y `/ready`); falta el CRUD de postulaciones. |
 | Semana 3 | Pendiente | Historial de estados, contactos, entrevistas y tests. |
 | Semana 4 | Pendiente | Filtros, paginación keyset, índices y estadísticas. |
 | Semana 5 | Pendiente | Swagger, CI, README final, video y tag `v1.0.0`. |

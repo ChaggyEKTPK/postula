@@ -1,24 +1,24 @@
 import { z } from 'zod';
 
 const emailSchema = z
-.string()
-.trim()
-.toLowerCase()
-.max(254, 'El correo es demasiado largo')
-.pipe(z.email('Correo inválido'));
+  .string()
+  .trim()
+  .toLowerCase()
+  .max(254, 'El correo es demasiado largo')
+  .pipe(z.email('Correo inválido'));
 
 const passwordSchema = z
-.string()
-.min(8, 'La contraseña debe tener al menos 8 caracteres')
-.refine(
+  .string()
+  .min(8, 'La contraseña debe tener al menos 8 caracteres')
+  .refine(
     (value) => Buffer.byteLength(value, 'utf8') <= 72,
     'La contraseña no puede superar 72 bytes',
-);
+  );
 
 export const registerSchema = z.object({
-    email: emailSchema,
-    password: passwordSchema,
-    nombre: z
+  email: emailSchema,
+  password: passwordSchema,
+  nombre: z
     .string()
     .trim()
     .min(1, 'El nombre es obligatorio')
@@ -26,13 +26,13 @@ export const registerSchema = z.object({
 });
 
 export const loginSchema = z.object({
-    email: emailSchema,
-    password: z
+  email: emailSchema,
+  password: z
     .string()
     .min(1, 'La contraseña es obligatoria')
     .refine(
-        (value) => Buffer.byteLength(value, 'utf8') <= 72,
-        'La contraseña no puede superar 72 bytes',
+      (value) => Buffer.byteLength(value, 'utf8') <= 72,
+      'La contraseña no puede superar 72 bytes',
     ),
 });
 
