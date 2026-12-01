@@ -1,5 +1,19 @@
 import { z } from 'zod';
 
+/**
+ * Esquemas de entrada de autenticación.
+ *
+ * Validar aquí (y no en el servicio) mantiene la frontera clara: si algo llega
+ * al servicio, ya tiene la forma y el tipo correctos.
+ */
+
+/**
+ * Email canónico.
+ *
+ * `trim()` y `toLowerCase()` normalizan antes de validar, así `  A@X.com ` y
+ * `a@x.com` son el mismo correo. La base refuerza esto con un índice único
+ * sobre `lower(email)`.
+ */
 const emailSchema = z
   .string()
   .trim()
@@ -7,6 +21,12 @@ const emailSchema = z
   .max(254, 'El correo es demasiado largo')
   .pipe(z.email('Correo inválido'));
 
+/**
+ * Contraseña de registro.
+ *
+ * El límite de 72 bytes viene de bcrypt: solo tiene en cuenta los primeros 72
+ * bytes y truncar en silencio sería peor que rechazar.
+ */
 const passwordSchema = z
   .string()
   .min(8, 'La contraseña debe tener al menos 8 caracteres')
@@ -25,6 +45,13 @@ export const registerSchema = z.object({
     .max(120, 'El nombre no puede superar 120 caracteres'),
 });
 
+/**
+ * Contraseña de login.
+ *
+ * A propósito no exige 8 caracteres: si una cuenta antigua tuviera una
+ * contraseña más corta, el login debe poder intentarlo y responder 401 en vez
+ * de 400. Solo se valida que venga y que no exceda el límite de bcrypt.
+ */
 export const loginSchema = z.object({
   email: emailSchema,
   password: z

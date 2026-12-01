@@ -4,6 +4,15 @@ import { signToken } from '../../lib/jwt.js';
 import { hashPassword, verifyPassword } from '../../lib/password.js';
 import type { LoginInput, RegisterInput } from './schemas.js';
 
+/**
+ * Capa de negocio de autenticación.
+ *
+ * Las rutas no tocan SQL ni bcrypt; solo llaman a estas funciones. El tipo
+ * `PublicUser` es la frontera: lo que sale de aquí se puede devolver por HTTP.
+ * `password_hash` solo existe en el tipo interno.
+ */
+
+/** Datos del usuario seguros para exponer en respuestas. */
 export type PublicUser = {
   id: string;
   email: string;
@@ -11,14 +20,27 @@ export type PublicUser = {
   created_at: Date;
 };
 
+/** Uso interno: añade el hash solo para comparar en el login. */
 type UserWithPassword = PublicUser & {
   password_hash: string;
 };
 
-// Hash válido para comparar cuando el correo no existe y evitar enumeración por tiempo.
+/**
+ * Hash válido de una contraseña que nadie usa.
+ *
+ * Cuando el correo no existe se compara igualmente contra este hash, de modo
+ * que el login tarda lo mismo que con un correo real y no se puede deducir qué
+ * cuentas están registradas midiendo tiempos.
+ */
 const DUMMY_PASSWORD_HASH =
   '$2b$12$IU5uaToSB7GkFXiKXyV26uA.UCQQV4PJzlTQx5hkER7ckaONvIA1i';
 
+/**
+ * PostgreSQL usa el código 23505 para violaciones de unicidad.
+ *
+ * Se comprueba a mano en vez de mirar el mensaje porque el texto cambia según
+ * el idioma/configuración del servidor.
+ */
 function isUniqueViolation(error: unknown): boolean {
   return (
     typeof error === 'object' &&
@@ -28,6 +50,17 @@ function isUniqueViolation(error: unknown): boolean {
   );
 }
 
+/**
+ * Registra un usuario.
+ *
+ * 1. Normaliza el email (la BD también lo garantiza con un índice).
+ * 2. Hashea la contraseña; nunca se guarda en claro.
+ * 3. Inserta y devuelve solo las columnas públicas.
+ *
+ * El email duplicado se detecta con la restricción de la BD, no con un SELECT
+ * previo: así dos registros simultáneos no pueden colarse entre la comprobación
+ * y el INSERT.
+ */
 export async function registerUser(input: RegisterInput): Promise<PublicUser> {
   const email = input.email.trim().toLowerCase();
   const passwordHash = await hashPassword(input.password);
@@ -56,6 +89,12 @@ export async function registerUser(input: RegisterInput): Promise<PublicUser> {
   }
 }
 
+/**
+ * Valida credenciales y emite un JWT.
+ *
+ * El mismo error para "correo inexistente" y "contraseña incorrecta" evita
+ * revelar qué cuentas existen. El hash dummy mantiene además el tiempo similar.
+ */
 export async function loginUser(
   input: LoginInput,
 ): Promise<{ token: string; user: PublicUser }> {
@@ -86,6 +125,12 @@ export async function loginUser(
   };
 }
 
+/**
+ * Devuelve el perfil del usuario autenticado.
+ *
+ * Si el token es válido pero la cuenta ya no existe, responde 401 ("sesión
+ * inválida") en vez de 404: para el cliente equivale a volver a iniciar sesión.
+ */
 export async function getUserById(id: string): Promise<PublicUser> {
   const result = await pool.query<PublicUser>(
     `SELECT id, email, nombre, created_at

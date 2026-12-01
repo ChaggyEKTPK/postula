@@ -9,6 +9,7 @@
     "build": "tsc",
     "start": "node --env-file-if-exists=.env dist/server.js",
     "typecheck": "tsc --noEmit",
+    "db:migrate": "tsx --env-file-if-exists=.env src/db/migrate.ts",
     "test": "vitest run",
     "test:watch": "vitest"
   },

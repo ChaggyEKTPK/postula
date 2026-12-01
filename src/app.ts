@@ -1,20 +1,40 @@
-import express from 'express';
+import express, { type RequestHandler } from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import { pool } from './db/pool.js';
 import { errorHandler } from './middleware/error.js';
 import { authRouter, meRouter } from './modules/auth/routes.js';
 
+/**
+ * App de Express, separada de `server.ts` a propósito.
+ *
+ * `server.ts` solo abre el puerto; aquí se monta todo lo demás. Esa separación
+ * permite que los tests importen `app` y usen Supertest sin escuchar en un
+ * puerto real.
+ */
 export const app = express();
 
-// Render está detrás de un proxy; esto hace que req.ip sea la IP del cliente.
+// Render coloca la app detrás de un proxy. Sin esto, `req.ip` sería la IP del
+// proxy y el rate limit castigaría a todos los clientes por igual.
 app.set('trust proxy', 1);
+
+// Oculta la cabecera "X-Powered-By: Express" para no revelar el stack.
 app.disable('x-powered-by');
 
+// Helmet agrega cabeceras de seguridad (CSP, nosniff, etc.).
 app.use(helmet());
+
+// Parsea JSON y limita el cuerpo a 100 KB. Un cuerpo mayor responde 413.
+// Sin este middleware, `req.body` sería `undefined` en las rutas POST.
 app.use(express.json({ limit: '100kb' }));
 
-// Limita intentos de registro/login por IP para frenar fuerza bruta.
+/**
+ * Límite de intentos para registro y login.
+ *
+ * 20 intentos por IP cada 15 minutos. Frena fuerza bruta contra contraseñas y
+ * creación masiva de cuentas. Es memoria del proceso: si algún día se ejecutan
+ * varias instancias, habría que moverlo a un almacén compartido (Redis).
+ */
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 20,
@@ -23,11 +43,23 @@ const authLimiter = rateLimit({
   message: { error: 'Demasiados intentos. Intenta de nuevo más tarde.' },
 });
 
+/**
+ * Liveness: responde mientras el proceso esté vivo.
+ *
+ * No consulta la base de datos a propósito. Si la BD cae, el proceso sigue
+ * sano y no queremos que Render lo reinicie en bucle.
+ */
 app.get('/health', (_req, res) => {
   res.json({ status: 'ok' });
 });
 
-app.get('/ready', async (_req, res) => {
+/**
+ * Readiness: comprueba que la API puede hablar con PostgreSQL.
+ *
+ * `SELECT 1` es la consulta más barata posible. Es útil con Neon porque el
+ * compute escala a cero: la primera consulta del día puede tardar en despertar.
+ */
+const readiness: RequestHandler = async (_req, res) => {
   try {
     await pool.query('SELECT 1');
     res.json({ status: 'ready' });
@@ -35,13 +67,24 @@ app.get('/ready', async (_req, res) => {
     console.error('Base de datos no disponible:', error);
     res.status(503).json({ status: 'not_ready' });
   }
-});
+};
 
+app.get('/ready', readiness);
+// Alias con la convención de Render/kubernetes; `/ready` se mantiene por
+// compatibilidad con lo ya documentado.
+app.get('/health/ready', readiness);
+
+// Rutas de autenticación. El limitador solo aplica a este prefijo.
 app.use('/auth', authLimiter, authRouter);
+
+// `/me` vive fuera de `/auth` a propósito: es el recurso del usuario actual.
 app.use(meRouter);
 
+// Cualquier ruta no registrada responde JSON en vez de HTML.
 app.use((_req, res) => {
   res.status(404).json({ error: 'Ruta no encontrada' });
 });
 
+// SIEMPRE al final: Express solo envía a este middleware los errores lanzados
+// por las rutas y middlewares anteriores.
 app.use(errorHandler);

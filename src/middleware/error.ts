@@ -1,6 +1,11 @@
 import type { ErrorRequestHandler } from 'express';
 import { AppError } from '../lib/errors.js';
 
+/**
+ * Errores con `status` numérico que genera `express.json()` / body-parser:
+ * JSON malformado (400), cuerpo demasiado grande (413), charset no soportado
+ * (415). No son `AppError`, pero sí son errores del cliente.
+ */
 type HttpError = Error & { status: number };
 
 function isHttpClientError(error: unknown): error is HttpError {
@@ -13,6 +18,17 @@ function isHttpClientError(error: unknown): error is HttpError {
   );
 }
 
+/**
+ * Manejador central de errores.
+ *
+ * Reglas:
+ * - Si la respuesta ya empezó a enviarse, no se puede escribir otra: se delega
+ *   al manejador por defecto de Express cerrando la conexión.
+ * - Los `AppError` conservan su mensaje y su código.
+ * - Los errores 4xx de body-parser se traducen a JSON legible.
+ * - Todo lo demás es 500 y se registra en el servidor, sin filtrar detalles al
+ *   cliente (podrían incluir rutas, SQL o datos internos).
+ */
 export const errorHandler: ErrorRequestHandler = (
   error,
   _req,
@@ -32,8 +48,6 @@ export const errorHandler: ErrorRequestHandler = (
     return;
   }
 
-  // Errores de express.json() y body-parser: JSON malformado (400),
-  // cuerpo demasiado grande (413), codificación no soportada (415), etc.
   if (isHttpClientError(error)) {
     res.status(error.status).json({
       error: error.status === 400 ? 'JSON inválido' : 'Solicitud inválida',

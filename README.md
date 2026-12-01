@@ -1,12 +1,14 @@
 # Postula
 
+[![CI](https://github.com/ChaggyEKTPK/postula/actions/workflows/ci.yml/badge.svg)](https://github.com/ChaggyEKTPK/postula/actions/workflows/ci.yml)
+
 API REST para registrar y dar seguimiento a postulaciones de empleo: empresas, puestos, estados, contactos, entrevistas y estadísticas. Como expansión posterior a la v1, el proyecto contempla importar vacantes por URL, buscar vacantes en fuentes permitidas y preparar postulaciones asistidas con revisión humana.
 
 El objetivo es contar con una herramienta personal para organizar la búsqueda de trabajo y, al mismo tiempo, servir como proyecto de portafolio backend construido con TypeScript, Express y PostgreSQL.
 
-> **Estado del proyecto:** Semana 2 en curso. La autenticación ya está implementada y expuesta por HTTP con bcrypt + JWT; falta el CRUD de postulaciones. Están disponibles `GET /health`, `GET /ready`, `POST /auth/register`, `POST /auth/login` y `GET /me`.
+> **Estado del proyecto:** Semana 2 en curso. La autenticación ya está implementada y expuesta por HTTP con bcrypt + JWT; falta el CRUD de postulaciones. Están disponibles `GET /health`, `GET /health/ready`, `GET /ready`, `POST /auth/register`, `POST /auth/login` y `GET /me`.
 >
-> **Última actualización:** 29 de noviembre de 2026.
+> **Última actualización:** 30 de noviembre de 2026.
 
 ---
 
@@ -46,12 +48,14 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **Endpoints HTTP de auth**: `POST /auth/register`, `POST /auth/login` y `GET /me`.
 - `src/app.ts` separado de `src/server.ts`, con `express.json()`, ruta 404 y manejador central de errores.
 - Helmet, `x-powered-by` desactivado, `trust proxy` y rate limiting en `/auth` (20 intentos por IP cada 15 minutos).
-- `GET /ready` para comprobar la conexión a PostgreSQL.
+- `GET /ready` (y su alias `/health/ready`) para comprobar la conexión a PostgreSQL.
 - Apagado limpio con `SIGTERM`/`SIGINT` y `pool.end()`.
+- Migraciones SQL con runner propio (`npm run db:migrate`), tabla `schema_migrations` y checksums.
 - Migración `002_hardening.sql`: trigger de `updated_at`, email insensible a mayúsculas, índices y checks de integridad.
 - Tipos de Express para `req.user`.
 - Configuración de build y ejecución en producción.
 - Despliegue de la API en **Render** y base de datos administrada en **Neon**.
+- CI con GitHub Actions: migraciones, typecheck, build y tests cuando existan.
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
 ### Todavía no implementado
@@ -62,7 +66,6 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - Filtros, paginación y estadísticas.
 - Tests automatizados.
 - Documentación Swagger/OpenAPI.
-- Integración continua (CI).
 - Importación de vacantes por URL, búsqueda de vacantes y postulación asistida (fase post-v1).
 
 ---
@@ -202,16 +205,19 @@ El contenedor usa PostgreSQL 18 y guarda los datos en el volumen `postula_postul
 ### 5. Aplicar las migraciones
 
 ```bash
-docker compose exec -T db psql -U postula -d postula < src/db/migrations/001_init.sql
-docker compose exec -T db psql -U postula -d postula < src/db/migrations/002_hardening.sql
+npm run db:migrate
 ```
 
-En PowerShell, la redirección `<` no funciona igual; usa:
+El comando lee los archivos de `src/db/migrations/` en orden, ejecuta los pendientes dentro de una transacción y registra cada uno en la tabla `schema_migrations` con un checksum. Es seguro ejecutarlo varias veces: si todo está aplicado, responde “Todo al día”.
 
-```powershell
-Get-Content src/db/migrations/001_init.sql | docker compose exec -T db psql -U postula -d postula
-Get-Content src/db/migrations/002_hardening.sql | docker compose exec -T db psql -U postula -d postula
+Comandos auxiliares:
+
+```bash
+npm run db:migrate -- --status     # ver aplicadas y pendientes
+npm run db:migrate -- --baseline   # marcar como aplicadas sin ejecutar
 ```
+
+`--baseline` solo sirve para una base que ya tenía el esquema antes de existir el runner. No lo uses en una base vacía.
 
 Verifica que se crearon las tablas:
 
@@ -227,9 +233,10 @@ Deberías ver:
  application_events
  contacts
  interviews
+ schema_migrations
 ```
 
-> Las migraciones **no son idempotentes**. Si intentas aplicarlas dos veces, fallarán porque las tablas, índices o constraints ya existen. Para reiniciar la base desde cero puedes usar `docker compose down -v` y volver a levantarla, pero **ese comando borra todos los datos locales**.
+> El runner detecta si editaste una migración ya aplicada y aborta. Para cambiar el esquema se crea un archivo nuevo (`003_...`), nunca se modifica uno anterior. Para reiniciar la base desde cero puedes usar `docker compose down -v` y volver a levantar el contenedor, pero **ese comando borra todos los datos locales**.
 
 ### 6. Verificar tipos
 
@@ -299,10 +306,12 @@ JWT_SECRET=reemplaza-esto-con-la-salida-de-openssl-rand-hex-32
 |---|---|---|---|
 | `NODE_ENV` | No | `development` | Entorno: `development`, `production` o `test`. |
 | `PORT` | No | `3000` | Puerto HTTP donde escucha la API. |
-| `DATABASE_URL` | Sí | — | Cadena de conexión a PostgreSQL. |
-| `JWT_SECRET` | Sí | — | Secreto para firmar JWT. Debe tener al menos 32 caracteres. |
+| `DATABASE_URL` | Sí | — | Cadena de conexión a PostgreSQL. Debe empezar por `postgres://` o `postgresql://`. |
+| `JWT_SECRET` | Sí | — | Secreto para firmar JWT. Mínimo 32 caracteres; se rechaza el valor de ejemplo. |
 
 La aplicación valida estas variables al arrancar. Si falta una o tiene un formato inválido, el proceso termina con un mensaje de error antes de aceptar peticiones.
+
+`JWT_SECRET` tiene una comprobación extra: el valor de `.env.example` (`reemplaza-esto-con-la-salida-de-openssl-rand-hex-32`) se rechaza siempre, porque permitiría firmar tokens con un secreto público. En `NODE_ENV=production` también se rechazan valores débiles como `secret` o `changeme`.
 
 ### Base de datos local
 
@@ -324,7 +333,7 @@ No publiques esta cadena. Configúrala directamente en las variables de entorno 
 
 ## Base de datos
 
-La migración `src/db/migrations/001_init.sql` crea el esquema inicial y `src/db/migrations/002_hardening.sql` agrega el trigger de `updated_at`, el índice de email insensible a mayúsculas, índices faltantes y checks de integridad.
+La migración `src/db/migrations/001_init.sql` crea el esquema inicial y `src/db/migrations/002_hardening.sql` agrega el trigger de `updated_at`, el índice de email insensible a mayúsculas, índices faltantes y checks de integridad. Ambas se aplican con `npm run db:migrate`, que registra el avance en `schema_migrations`.
 
 ```mermaid
 erDiagram
@@ -419,7 +428,7 @@ curl https://postula-gnrq.onrender.com/health
 
 ### `GET /ready`
 
-Comprueba que la API puede hablar con PostgreSQL con `SELECT 1`.
+Comprueba que la API puede hablar con PostgreSQL con `SELECT 1`. También está disponible como `GET /health/ready`.
 
 **Respuesta `200 OK`:**
 
@@ -428,6 +437,11 @@ Comprueba que la API puede hablar con PostgreSQL con `SELECT 1`.
 ```
 
 Si la base no responde, devuelve `503` con `{ "status": "not_ready" }`.
+
+```bash
+curl http://localhost:3000/ready
+curl http://localhost:3000/health/ready
+```
 
 ### Autenticación
 
@@ -481,6 +495,7 @@ Authorization: Bearer <token>
 | `npm run build` | `tsc` | Compila TypeScript a `dist/`. |
 | `npm start` | `node --env-file-if-exists=.env dist/server.js` | Ejecuta el build compilado. |
 | `npm run typecheck` | `tsc --noEmit` | Verifica tipos sin generar archivos. |
+| `npm run db:migrate` | `tsx --env-file-if-exists=.env src/db/migrate.ts` | Aplica migraciones pendientes. Acepta `--status` y `--baseline`. |
 | `npm test` | `vitest run` | Ejecuta la suite de tests (aún sin tests). |
 | `npm run test:watch` | `vitest` | Tests en modo interactivo. |
 
@@ -522,7 +537,19 @@ Render inyecta `PORT` automáticamente. La aplicación escucha en `0.0.0.0` para
 - PostgreSQL 18 administrado.
 - Base `neondb`, rama `main`.
 - Para la API se usa la conexión **pooled** (host con `-pooler`).
-- Las migraciones `001_init.sql` y `002_hardening.sql` deben aplicarse con la conexión **directa**, sin `-pooler`, antes de usar auth en producción.
+- Las migraciones deben aplicarse con la conexión **directa**, sin `-pooler`, antes de usar auth en producción. El runner aborta si detecta `-pooler` en `DATABASE_URL`.
+
+```bash
+DATABASE_URL="postgresql://usuario:password@ep-xxx.region.aws.neon.tech/neondb?sslmode=require" \
+  npm run db:migrate
+```
+
+Si la base ya tenía el esquema aplicado a mano y no existe `schema_migrations`, ejecuta una vez:
+
+```bash
+DATABASE_URL="postgresql://...@ep-xxx.../neondb?sslmode=require" \
+  npm run db:migrate -- --baseline
+```
 
 ### Notas del plan gratuito
 
@@ -696,7 +723,13 @@ docker compose up -d
 
 ### La migración falla porque las tablas ya existen
 
-Las migraciones no son idempotentes. No las ejecutes dos veces. Si necesitas reiniciar el esquema local, borra el volumen con `docker compose down -v` y vuelve a aplicar `001_init.sql` y `002_hardening.sql`.
+Pasó porque la base se migró a mano antes de existir el runner. Si el esquema ya está completo, marca las migraciones como aplicadas una sola vez:
+
+```bash
+npm run db:migrate -- --baseline
+```
+
+Verifica con `npm run db:migrate -- --status`. Si necesitas reiniciar el esquema local, borra el volumen con `docker compose down -v` y ejecuta `npm run db:migrate` sobre la base vacía.
 
 ### `npm run dev` falla con `--env-file-if-exists`
 
@@ -717,10 +750,10 @@ La suite todavía no está implementada. El script queda preparado para cuando s
 | Etapa | Estado | Contenido |
 |---|---|---|
 | Semana 1 | Completada | Repositorio, TypeScript, Express, `/health`, PostgreSQL local, Neon, Render y tag `v0.1.0`. |
-| Semana 2 | En curso | Pool y auth HTTP completados (bcrypt, JWT, Zod, rutas, `/me` y `/ready`); falta el CRUD de postulaciones. |
+| Semana 2 | En curso | Pool y auth HTTP completados (bcrypt, JWT, Zod, rutas, `/me` y `/ready`); CI y runner de migraciones listos; falta el CRUD de postulaciones. |
 | Semana 3 | Pendiente | Historial de estados, contactos, entrevistas y tests. |
 | Semana 4 | Pendiente | Filtros, paginación keyset, índices y estadísticas. |
-| Semana 5 | Pendiente | Swagger, CI, README final, video y tag `v1.0.0`. |
+| Semana 5 | Pendiente | Swagger, README final, video y tag `v1.0.0`. |
 | Semana 6 | Pendiente | Sitio web con Astro. |
 | Semana 7 | Pendiente | Refactor y mejoras de TypeScript. |
 | Semana 8 | Pendiente | Uso real, retroalimentación y ajustes. |
@@ -749,7 +782,7 @@ Antes de enviar cambios:
 
 ## Licencia
 
-ISC. Consulta el campo `license` de `package.json`.
+ISC. Consulta el archivo [LICENSE](LICENSE).
 
 ---
 

@@ -1,33 +1,45 @@
+/**
+ * Errores de la aplicación.
+ *
+ * La idea es que los servicios lancen errores con un `statusCode` y que el
+ * middleware de errores sea el único que decide cómo se serializan. Así las
+ * rutas no repiten `res.status(...).json(...)`.
+ */
 export class AppError extends Error {
   readonly statusCode: number;
   readonly details?: unknown;
 
   constructor(message: string, statusCode = 400, details?: unknown) {
     super(message);
+    // `new.target.name` conserva el nombre de la subclase en los logs.
     this.name = new.target.name;
     this.statusCode = statusCode;
     this.details = details;
   }
 }
 
+/** 400: el cliente envió datos inválidos (Zod, parámetros, etc.). */
 export class BadRequestError extends AppError {
   constructor(message = 'Solicitud inválida', details?: unknown) {
     super(message, 400, details);
   }
 }
 
+/** 401: falta autenticación o el token/credenciales no son válidos. */
 export class UnauthorizedError extends AppError {
   constructor(message = 'No autorizado') {
     super(message, 401);
   }
 }
 
+/** 404: el recurso no existe o no pertenece al usuario autenticado. */
 export class NotFoundError extends AppError {
   constructor(message = 'Recurso no encontrado') {
     super(message, 404);
   }
 }
 
+/** 409: choque con una restricción, por ejemplo un email duplicado. */
 export class ConflictError extends AppError {
   constructor(message = 'Conflicto') {
     super(message, 409);

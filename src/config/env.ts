@@ -1,18 +1,95 @@
 import { z } from 'zod';
 
-const envSchema = z.object({
-  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  PORT: z.coerce.number().int().positive().max(65535).default(3000),
-  DATABASE_URL: z.string().min(1),
-  JWT_SECRET: z.string().min(32),
-});
+/**
+ * Valor de ejemplo que viene en `.env.example`.
+ *
+ * Si alguien copia el archivo y olvida cambiarlo, la app arrancaría con un
+ * secreto público: cualquiera podría firmar tokens válidos. Por eso se rechaza
+ * de forma explícita, incluso en desarrollo.
+ */
+const JWT_SECRET_PLACEHOLDER =
+  'reemplaza-esto-con-la-salida-de-openssl-rand-hex-32';
+
+/** Valores típicos de tutorial que nunca deben llegar a producción. */
+const JWT_SECRET_DEBILES = new Set([
+  'secret',
+  'secret123',
+  'changeme',
+  'your-secret-key',
+  'supersecret',
+]);
+
+/**
+ * `DATABASE_URL` debe ser una URL de PostgreSQL, no cualquier cadena.
+ *
+ * `new URL()` valida la forma (host, puerto, etc.). El regex comprueba el
+ * esquema porque `postgres://` no es un esquema "especial" para el parser y
+ * queremos fallar pronto si alguien pega una URL de otro motor.
+ */
+const databaseUrlSchema = z
+  .string()
+  .min(1, 'DATABASE_URL es obligatoria')
+  .refine(
+    (value) => /^postgres(ql)?:\/\//.test(value),
+    'DATABASE_URL debe empezar por postgres:// o postgresql://',
+  )
+  .refine((value) => {
+    try {
+      new URL(value);
+      return true;
+    } catch {
+      return false;
+    }
+  }, 'DATABASE_URL no es una URL válida');
+
+/**
+ * Esquema de variables de entorno.
+ *
+ * Se valida una sola vez al importar este módulo. Si algo falta o es inválido,
+ * el proceso termina antes de abrir el puerto, que es más seguro que arrancar
+ * a medias y fallar en la primera petición.
+ */
+const envSchema = z
+  .object({
+    NODE_ENV: z
+      .enum(['development', 'production', 'test'])
+      .default('development'),
+    PORT: z.coerce.number().int().positive().max(65535).default(3000),
+    DATABASE_URL: databaseUrlSchema,
+    JWT_SECRET: z
+      .string()
+      .min(32, 'JWT_SECRET debe tener al menos 32 caracteres')
+      .refine(
+        (value) => value !== JWT_SECRET_PLACEHOLDER,
+        'JWT_SECRET sigue siendo el valor de ejemplo. Genera uno con "openssl rand -hex 32"',
+      ),
+  })
+  .superRefine((value, ctx) => {
+    // En producción se añaden comprobaciones que no queremos imponer en tests
+    // ni en desarrollo, donde un secreto corto es aceptable.
+    if (value.NODE_ENV !== 'production') {
+      return;
+    }
+
+    if (JWT_SECRET_DEBILES.has(value.JWT_SECRET.toLowerCase())) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['JWT_SECRET'],
+        message: 'JWT_SECRET es demasiado débil para producción',
+      });
+    }
+  });
 
 const result = envSchema.safeParse(process.env);
 
 if (!result.success) {
   console.error('\n❌ Variables de entorno inválidas:\n');
   console.error(z.prettifyError(result.error));
+  console.error(
+    '\nRevisa .env.example y el README (sección "Variables de entorno").\n',
+  );
   process.exit(1);
 }
 
+/** Variables ya validadas y con los tipos correctos. */
 export const env = result.data;

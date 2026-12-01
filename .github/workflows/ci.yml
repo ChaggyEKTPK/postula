@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    name: Typecheck, build y tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postula
+          POSTGRES_PASSWORD: postula
+          POSTGRES_DB: postula
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postula -d postula"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgres://postula:postula@localhost:5432/postula
+      # Solo para CI: no es un secreto real ni se usa en producción.
+      JWT_SECRET: ci-only-secret-not-for-production-0123456789
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Instalar dependencias
+        run: npm ci
+
+      - name: Aplicar migraciones
+        run: npm run db:migrate
+
+      - name: Verificar tipos
+        run: npm run typecheck
+
+      - name: Compilar
+        run: npm run build
+
+      - name: Tests
+        run: |
+          if compgen -G "test/**/*.test.ts" > /dev/null; then
+            npm test
+          else
+            echo "Todavía no hay tests; se ejecutarán automáticamente cuando existan."
+          fi
