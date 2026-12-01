@@ -55,7 +55,8 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - Tipos de Express para `req.user`.
 - Configuración de build y ejecución en producción.
 - Despliegue de la API en **Render** y base de datos administrada en **Neon**.
-- CI con GitHub Actions: migraciones, typecheck, build y tests cuando existan.
+- CI con GitHub Actions: migraciones, typecheck, build y tests.
+- Tests de auth con Vitest y Supertest (unitarios y de integración).
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
 ### Todavía no implementado
@@ -64,7 +65,6 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - Cambio de estado transaccional y consulta del historial.
 - CRUD de contactos y entrevistas.
 - Filtros, paginación y estadísticas.
-- Tests automatizados.
 - Documentación Swagger/OpenAPI.
 - Importación de vacantes por URL, búsqueda de vacantes y postulación asistida (fase post-v1).
 
@@ -122,7 +122,7 @@ En local, PostgreSQL corre en un contenedor de Docker. En producción, la API de
 | Helmet | Cabeceras HTTP de seguridad |
 | express-rate-limit | Límite de intentos en `/auth` |
 | tsx | Ejecución de TypeScript en desarrollo |
-| Vitest + Supertest | Testing (configurado, sin tests todavía) |
+| Vitest + Supertest | Tests unitarios y de integración |
 
 El proyecto usa **ESM** (`"type": "module"`) y resolución `NodeNext`. Por eso los imports internos se escriben con extensión `.js`, aunque el archivo fuente sea `.ts`.
 
@@ -494,9 +494,9 @@ Authorization: Bearer <token>
 | `npm run dev` | `tsx watch --env-file-if-exists=.env src/server.ts` | Desarrollo con recarga automática. |
 | `npm run build` | `tsc` | Compila TypeScript a `dist/`. |
 | `npm start` | `node --env-file-if-exists=.env dist/server.js` | Ejecuta el build compilado. |
-| `npm run typecheck` | `tsc --noEmit` | Verifica tipos sin generar archivos. |
+| `npm run typecheck` | `tsc --noEmit && tsc --noEmit -p tsconfig.test.json` | Verifica tipos de `src/` y de `test/`. |
 | `npm run db:migrate` | `tsx --env-file-if-exists=.env src/db/migrate.ts` | Aplica migraciones pendientes. Acepta `--status` y `--baseline`. |
-| `npm test` | `vitest run` | Ejecuta la suite de tests (aún sin tests). |
+| `npm test` | `vitest run` | Ejecuta la suite de tests. |
 | `npm run test:watch` | `vitest` | Tests en modo interactivo. |
 
 Antes de cada commit, se recomienda ejecutar:
@@ -504,7 +504,25 @@ Antes de cada commit, se recomienda ejecutar:
 ```bash
 npm run typecheck
 npm run build
+npm test
 ```
+
+### Tests
+
+La suite cubre contraseñas, JWT, esquemas Zod, el middleware `requireAuth` y las rutas de auth de punta a punta:
+
+```text
+test/
+  setup.ts              carga .env y define valores para CI
+  auth/
+    password.test.ts    hash, verificación y salts distintos
+    jwt.test.ts         firma, expiración, secreto incorrecto y alg none
+    schemas.test.ts     normalización de email y límites de Zod
+    middleware.test.ts  requireAuth con y sin token
+    routes.test.ts      register, login y /me contra PostgreSQL
+```
+
+Los tests de integración usan la base indicada en `DATABASE_URL` (PostgreSQL local o el servicio de CI) y solo crean correos con prefijo `test-auth-`; al terminar borran esas filas. Si ejecutas `npm test` sin `.env`, `test/setup.ts` usa `postgres://postula:postula@localhost:5432/postula`.
 
 ---
 
@@ -661,7 +679,7 @@ La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará d
 - Las contraseñas se guardan con **bcrypt** (`bcryptjs`, coste 12), nunca en texto plano. La contraseña original nunca se devuelve en las respuestas.
 - La autenticación usa **JWT HS256** firmado con `JWT_SECRET`, con expiración de 7 días. El payload solo contiene el `sub` (UUID del usuario), no datos sensibles.
 - El login responde con el mismo error para correo inexistente y contraseña incorrecta, para no revelar qué cuentas existen.
-- La API ya expone auth por HTTP; no debe usarse para almacenar datos reales hasta cerrar el CRUD y los tests.
+- La API ya expone auth por HTTP; no debe usarse para almacenar datos reales hasta cerrar el CRUD.
 - Las consultas de postulaciones filtrarán por `user_id`; un recurso de otro usuario responderá `404` para no revelar su existencia.
 - PostgreSQL local se publica solo en `127.0.0.1`, no en toda la red.
 - La conexión a Neon en producción usa TLS (`sslmode=require`).
@@ -739,9 +757,9 @@ Tu versión de Node es menor a 22.9. Actualiza Node a una versión LTS reciente.
 
 Es el comportamiento esperado del plan gratuito cuando el servicio está dormido. Reintenta después de unos segundos.
 
-### `npm test` no encuentra tests
+### `npm test` falla
 
-La suite todavía no está implementada. El script queda preparado para cuando se agreguen los primeros tests.
+La suite de integración necesita PostgreSQL. Levanta el contenedor (`docker compose up -d`) y confirma que `DATABASE_URL` apunta a una base con las migraciones aplicadas (`npm run db:migrate`). Los tests usan `test/setup.ts` para cargar `.env` y limpiar los correos `test-auth-*` al terminar.
 
 ---
 
@@ -751,7 +769,7 @@ La suite todavía no está implementada. El script queda preparado para cuando s
 |---|---|---|
 | Semana 1 | Completada | Repositorio, TypeScript, Express, `/health`, PostgreSQL local, Neon, Render y tag `v0.1.0`. |
 | Semana 2 | En curso | Pool y auth HTTP completados (bcrypt, JWT, Zod, rutas, `/me` y `/ready`); CI y runner de migraciones listos; falta el CRUD de postulaciones. |
-| Semana 3 | Pendiente | Historial de estados, contactos, entrevistas y tests. |
+| Semana 3 | Pendiente | Historial de estados, contactos, entrevistas y tests del CRUD. |
 | Semana 4 | Pendiente | Filtros, paginación keyset, índices y estadísticas. |
 | Semana 5 | Pendiente | Swagger, README final, video y tag `v1.0.0`. |
 | Semana 6 | Pendiente | Sitio web con Astro. |

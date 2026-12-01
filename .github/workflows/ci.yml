@@ -52,9 +52,4 @@ jobs:
         run: npm run build
 
       - name: Tests
-        run: |
-          if compgen -G "test/**/*.test.ts" > /dev/null; then
-            npm test
-          else
-            echo "Todavía no hay tests; se ejecutarán automáticamente cuando existan."
-          fi
+        run: npm test
