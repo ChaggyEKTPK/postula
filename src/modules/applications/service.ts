@@ -1,0 +1,447 @@
+import { z } from 'zod';
+import { pool } from '../../db/pool.js';
+import { BadRequestError, NotFoundError } from '../../lib/errors.js';
+import type {
+  CreateApplicationInput,
+  ListApplicationsQuery,
+  UpdateApplicationInput,
+  UpdateStatusInput,
+} from './schemas.js';
+
+/**
+ * Lógica de negocio de postulaciones.
+ *
+ * Todas las consultas filtran por `user_id`: el dueño se pasa desde el token,
+ * nunca desde el body. Un recurso de otro usuario se trata como inexistente
+ * (404) para no revelar que existe.
+ */
+
+/** Columnas que se devuelven por HTTP (sin `user_id`). */
+const COLUMNS = `id, empresa, puesto, url, modalidad, ubicacion,
+  salario_min, salario_max, moneda, estado, fuente, notas,
+  aplicado_en, created_at, updated_at`;
+
+export type ApplicationEstado =
+  | 'guardada'
+  | 'aplicado'
+  | 'entrevista'
+  | 'prueba'
+  | 'oferta'
+  | 'rechazo'
+  | 'descartada';
+
+export type Application = {
+  id: string;
+  empresa: string;
+  puesto: string;
+  url: string | null;
+  modalidad: string | null;
+  ubicacion: string | null;
+  salario_min: number | null;
+  salario_max: number | null;
+  moneda: string;
+  estado: ApplicationEstado;
+  fuente: string | null;
+  notas: string | null;
+  aplicado_en: string | null;
+  created_at: Date;
+  updated_at: Date;
+};
+
+export type ApplicationEvent = {
+  id: string;
+  application_id: string;
+  estado_anterior: ApplicationEstado | null;
+  estado_nuevo: ApplicationEstado;
+  nota: string | null;
+  created_at: Date;
+};
+
+export type ListApplicationsResult = {
+  applications: Application[];
+  nextCursor: string | null;
+};
+
+/**
+ * Ejecuta una función dentro de una transacción y garantiza `release()`.
+ *
+ * Se usa para operaciones que deben ser atómicas: crear la postulación junto a
+ * su evento inicial y cambiar el estado junto al evento del cambio.
+ */
+async function withTransaction<T>(
+  fn: (client: import('pg').PoolClient) => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/** `%` y `_` son comodines de ILIKE; si el usuario los escribe, son literales. */
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
+type CursorPayload = {
+  created_at: string;
+  id: string;
+};
+
+function encodeCursor(application: Application): string {
+  const createdAt =
+    application.created_at instanceof Date
+      ? application.created_at.toISOString()
+      : String(application.created_at);
+
+  return Buffer.from(
+    JSON.stringify({ c: createdAt, i: application.id }),
+  ).toString('base64url');
+}
+
+function decodeCursor(raw: string): CursorPayload {
+  try {
+    const parsed: unknown = JSON.parse(
+      Buffer.from(raw, 'base64url').toString('utf8'),
+    );
+
+    if (typeof parsed !== 'object' || parsed === null) {
+      throw new Error('cursor');
+    }
+
+    const { c, i } = parsed as Record<string, unknown>;
+
+    if (typeof c !== 'string' || Number.isNaN(Date.parse(c))) {
+      throw new Error('cursor');
+    }
+
+    if (typeof i !== 'string' || !z.uuid().safeParse(i).success) {
+      throw new Error('cursor');
+    }
+
+    return { created_at: c, id: i };
+  } catch {
+    throw new BadRequestError('El cursor no es válido');
+  }
+}
+
+type PgError = { code: string };
+
+function isPgError(error: unknown): error is PgError {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    typeof error.code === 'string'
+  );
+}
+
+/**
+ * Traduce violaciones de `CHECK` a 400.
+ *
+ * Normalmente Zod ya las evita, pero un PATCH parcial puede combinar un salario
+ * nuevo con el que ya estaba en la base y romper `min <= max`.
+ */
+function mapDbError(error: unknown): never {
+  if (isPgError(error) && error.code === '23514') {
+    throw new BadRequestError('Datos inválidos para la postulación');
+  }
+
+  throw error;
+}
+
+/**
+ * Crea una postulación y su evento inicial en la misma transacción.
+ *
+ * Si el estado inicial es `aplicado` y no se envió `aplicado_en`, la base pone
+ * la fecha actual (`CURRENT_DATE`).
+ */
+export async function createApplication(
+  userId: string,
+  input: CreateApplicationInput,
+): Promise<Application> {
+  try {
+    return await withTransaction(async (client) => {
+      const result = await client.query<Application>(
+        `INSERT INTO applications (
+           user_id, empresa, puesto, url, modalidad, ubicacion,
+           salario_min, salario_max, moneda, estado, fuente, notas, aplicado_en
+         )
+         VALUES (
+           $1, $2, $3, $4, $5, $6,
+           $7, $8, $9, $10, $11, $12,
+           COALESCE($13, CASE WHEN $10 = 'aplicado' THEN CURRENT_DATE END)
+         )
+         RETURNING ${COLUMNS}`,
+        [
+          userId,
+          input.empresa,
+          input.puesto,
+          input.url ?? null,
+          input.modalidad ?? null,
+          input.ubicacion ?? null,
+          input.salario_min ?? null,
+          input.salario_max ?? null,
+          input.moneda,
+          input.estado,
+          input.fuente ?? null,
+          input.notas ?? null,
+          input.aplicado_en ?? null,
+        ],
+      );
+
+      const application = result.rows[0];
+
+      if (!application) {
+        throw new Error('No se pudo crear la postulación');
+      }
+
+      await client.query(
+        `INSERT INTO application_events (
+           application_id, estado_anterior, estado_nuevo
+         )
+         VALUES ($1, NULL, $2)`,
+        [application.id, application.estado],
+      );
+
+      return application;
+    });
+  } catch (error) {
+    mapDbError(error);
+  }
+}
+
+/**
+ * Lista las postulaciones del usuario con filtros y paginación keyset.
+ *
+ * Keyset (`created_at`, `id`) en vez de `OFFSET`: no se saltan ni repiten filas
+ * cuando hay inserciones entre una página y la siguiente.
+ */
+export async function listApplications(
+  userId: string,
+  query: ListApplicationsQuery,
+): Promise<ListApplicationsResult> {
+  const conditions = ['user_id = $1'];
+  const params: unknown[] = [userId];
+
+  if (query.estado) {
+    params.push(query.estado);
+    conditions.push(`estado = $${params.length}`);
+  }
+
+  if (query.empresa) {
+    params.push(`%${escapeLike(query.empresa)}%`);
+    conditions.push(`empresa ILIKE $${params.length} ESCAPE '\\'`);
+  }
+
+  if (query.desde) {
+    params.push(query.desde);
+    conditions.push(`created_at >= $${params.length}::date`);
+  }
+
+  if (query.hasta) {
+    params.push(query.hasta);
+    conditions.push(`created_at < ($${params.length}::date + 1)`);
+  }
+
+  if (query.q) {
+    params.push(`%${escapeLike(query.q)}%`);
+    const placeholder = `$${params.length}`;
+    conditions.push(
+      `(empresa ILIKE ${placeholder} ESCAPE '\\' OR puesto ILIKE ${placeholder} ESCAPE '\\')`,
+    );
+  }
+
+  if (query.cursor) {
+    const cursor = decodeCursor(query.cursor);
+
+    params.push(cursor.created_at);
+    const createdAt = `$${params.length}`;
+    params.push(cursor.id);
+    const id = `$${params.length}`;
+
+    conditions.push(`(created_at, id) < (${createdAt}::timestamptz, ${id}::uuid)`);
+  }
+
+  // Se pide una fila de más para saber si hay página siguiente sin un COUNT.
+  params.push(query.limit + 1);
+  const limit = `$${params.length}`;
+
+  const result = await pool.query<Application>(
+    `SELECT ${COLUMNS}
+     FROM applications
+     WHERE ${conditions.join(' AND ')}
+     ORDER BY created_at DESC, id DESC
+     LIMIT ${limit}`,
+    params,
+  );
+
+  const hasMore = result.rows.length > query.limit;
+  const applications = hasMore
+    ? result.rows.slice(0, query.limit)
+    : result.rows;
+  const last = applications.at(-1);
+
+  return {
+    applications,
+    nextCursor: hasMore && last ? encodeCursor(last) : null,
+  };
+}
+
+/** Detalle con historial de estados, ordenado del más antiguo al más reciente. */
+export async function getApplicationById(
+  userId: string,
+  id: string,
+): Promise<{ application: Application; events: ApplicationEvent[] }> {
+  const result = await pool.query<Application>(
+    `SELECT ${COLUMNS} FROM applications WHERE id = $1 AND user_id = $2`,
+    [id, userId],
+  );
+
+  const application = result.rows[0];
+
+  if (!application) {
+    throw new NotFoundError('Postulación no encontrada');
+  }
+
+  const events = await pool.query<ApplicationEvent>(
+    `SELECT id, application_id, estado_anterior, estado_nuevo, nota, created_at
+     FROM application_events
+     WHERE application_id = $1
+     ORDER BY created_at ASC, id ASC`,
+    [id],
+  );
+
+  return { application, events: events.rows };
+}
+
+/**
+ * Actualiza campos editables.
+ *
+ * No toca `estado` (el schema lo rechaza) y no escribe el evento: eso solo pasa
+ * por `changeApplicationStatus`.
+ */
+export async function updateApplication(
+  userId: string,
+  id: string,
+  input: UpdateApplicationInput,
+): Promise<Application> {
+  const fields: string[] = [];
+  const params: unknown[] = [id, userId];
+
+  for (const [key, value] of Object.entries(input)) {
+    if (value === undefined) {
+      continue;
+    }
+
+    params.push(value);
+    fields.push(`${key} = $${params.length}`);
+  }
+
+  if (fields.length === 0) {
+    throw new BadRequestError('Envía al menos un campo para actualizar');
+  }
+
+  try {
+    const result = await pool.query<Application>(
+      `UPDATE applications
+       SET ${fields.join(', ')}
+       WHERE id = $1 AND user_id = $2
+       RETURNING ${COLUMNS}`,
+      params,
+    );
+
+    const application = result.rows[0];
+
+    if (!application) {
+      throw new NotFoundError('Postulación no encontrada');
+    }
+
+    return application;
+  } catch (error) {
+    mapDbError(error);
+  }
+}
+
+/**
+ * Cambia el estado y registra el evento dentro de una transacción.
+ *
+ * `SELECT ... FOR UPDATE` bloquea la fila: si dos peticiones llegan a la vez,
+ * la segunda espera y ve el estado que dejó la primera, así que los eventos no
+ * se contradicen. Si el estado es el mismo, no se crea evento (idempotente).
+ */
+export async function changeApplicationStatus(
+  userId: string,
+  id: string,
+  input: UpdateStatusInput,
+): Promise<{ application: Application; event: ApplicationEvent | null }> {
+  return withTransaction(async (client) => {
+    const current = await client.query<{ estado: ApplicationEstado }>(
+      `SELECT estado FROM applications
+       WHERE id = $1 AND user_id = $2
+       FOR UPDATE`,
+      [id, userId],
+    );
+
+    const previous = current.rows[0];
+
+    if (!previous) {
+      throw new NotFoundError('Postulación no encontrada');
+    }
+
+    if (previous.estado === input.estado) {
+      const same = await client.query<Application>(
+        `SELECT ${COLUMNS} FROM applications WHERE id = $1`,
+        [id],
+      );
+
+      return { application: same.rows[0]!, event: null };
+    }
+
+    const updated = await client.query<Application>(
+      `UPDATE applications
+       SET estado = $1,
+           aplicado_en = COALESCE(
+             aplicado_en,
+             CASE WHEN $1 = 'aplicado' THEN CURRENT_DATE END
+           )
+       WHERE id = $2 AND user_id = $3
+       RETURNING ${COLUMNS}`,
+      [input.estado, id, userId],
+    );
+
+    const event = await client.query<ApplicationEvent>(
+      `INSERT INTO application_events (
+         application_id, estado_anterior, estado_nuevo, nota
+       )
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, application_id, estado_anterior, estado_nuevo, nota, created_at`,
+      [id, previous.estado, input.estado, input.nota ?? null],
+    );
+
+    return { application: updated.rows[0]!, event: event.rows[0]! };
+  });
+}
+
+/** Borra la postulación del usuario. El `ON DELETE CASCADE` limpia el resto. */
+export async function deleteApplication(
+  userId: string,
+  id: string,
+): Promise<void> {
+  const result = await pool.query(
+    'DELETE FROM applications WHERE id = $1 AND user_id = $2 RETURNING id',
+    [id, userId],
+  );
+
+  if (result.rowCount === 0) {
+    throw new NotFoundError('Postulación no encontrada');
+  }
+}

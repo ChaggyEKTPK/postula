@@ -1,6 +1,5 @@
 import { Router } from 'express';
-import { UnauthorizedError } from '../../lib/errors.js';
-import { requireAuth } from '../../middleware/auth.js';
+import { requireAuth, getAuthenticatedUserId } from '../../middleware/auth.js';
 import { validateBody } from '../../middleware/validate.js';
 import {
   loginSchema,
@@ -44,13 +43,6 @@ authRouter.post('/login', validateBody(loginSchema), async (req, res) => {
 export const meRouter = Router();
 
 meRouter.get('/me', requireAuth, async (req, res) => {
-  const userId = req.user?.id;
-
-  if (!userId) {
-    // Defensa en profundidad: no debería ocurrir si `requireAuth` está montado.
-    throw new UnauthorizedError('Token no proporcionado');
-  }
-
-  const user = await getUserById(userId);
+  const user = await getUserById(getAuthenticatedUserId(req));
   res.json({ user });
 });

@@ -1,6 +1,23 @@
-import type { RequestHandler } from 'express';
+import type { Request, RequestHandler } from 'express';
 import { UnauthorizedError } from '../lib/errors.js';
 import { verifyToken } from '../lib/jwt.js';
+
+/**
+ * Devuelve el id del usuario autenticado.
+ *
+ * Centraliza la comprobación de `req.user` para que las rutas no repitan el
+ * `?` ni el `!`. Si se llama en una ruta sin `requireAuth`, responde 401 en vez
+ * de romper con un `undefined`.
+ */
+export function getAuthenticatedUserId(req: Request): string {
+  const userId = req.user?.id;
+
+  if (!userId) {
+    throw new UnauthorizedError('Token no proporcionado');
+  }
+
+  return userId;
+}
 
 /**
  * Middleware de autenticación.

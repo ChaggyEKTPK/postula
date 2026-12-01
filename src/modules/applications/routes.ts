@@ -1,0 +1,131 @@
+import { Router, type Request } from 'express';
+import {
+  getAuthenticatedUserId,
+  requireAuth,
+} from '../../middleware/auth.js';
+import {
+  validateBody,
+  validateParams,
+  validateQuery,
+} from '../../middleware/validate.js';
+import {
+  applicationIdSchema,
+  createApplicationSchema,
+  listApplicationsQuerySchema,
+  updateApplicationSchema,
+  updateStatusSchema,
+  type CreateApplicationInput,
+  type ListApplicationsQuery,
+  type UpdateApplicationInput,
+  type UpdateStatusInput,
+} from './schemas.js';
+import {
+  changeApplicationStatus,
+  createApplication,
+  deleteApplication,
+  getApplicationById,
+  listApplications,
+  updateApplication,
+} from './service.js';
+
+/**
+ * Rutas de postulaciones.
+ *
+ * `requireAuth` se monta una vez para todo el router: cualquier ruta nueva bajo
+ * `/applications` queda protegida por defecto.
+ */
+export const applicationsRouter = Router();
+
+applicationsRouter.use(requireAuth);
+
+/**
+ * Express 5 tipa los params como `string | string[]`. `validateParams` ya
+ * garantizó que `id` es un UUID (string), así que aquí se estrecha el tipo.
+ */
+function getApplicationId(req: Request): string {
+  return (req.params as { id: string }).id;
+}
+
+// POST /applications -> crea y registra el evento inicial.
+applicationsRouter.post(
+  '/',
+  validateBody(createApplicationSchema),
+  async (req, res) => {
+    const application = await createApplication(
+      getAuthenticatedUserId(req),
+      req.body as CreateApplicationInput,
+    );
+
+    res.status(201).json({ application });
+  },
+);
+
+// GET /applications?estado=&empresa=&desde=&hasta=&q=&limit=&cursor=
+applicationsRouter.get(
+  '/',
+  validateQuery(listApplicationsQuerySchema),
+  async (req, res) => {
+    const result = await listApplications(
+      getAuthenticatedUserId(req),
+      res.locals.query as ListApplicationsQuery,
+    );
+
+    res.json(result);
+  },
+);
+
+/*
+ * `/:id/estado` va antes de `/:id` para que quede claro el orden de rutas
+ * específicas → genéricas. Express igual distingue por número de segmentos.
+ */
+applicationsRouter.patch(
+  '/:id/estado',
+  validateParams(applicationIdSchema),
+  validateBody(updateStatusSchema),
+  async (req, res) => {
+    const result = await changeApplicationStatus(
+      getAuthenticatedUserId(req),
+      getApplicationId(req),
+      req.body as UpdateStatusInput,
+    );
+
+    res.json(result);
+  },
+);
+
+applicationsRouter.get(
+  '/:id',
+  validateParams(applicationIdSchema),
+  async (req, res) => {
+    const result = await getApplicationById(
+      getAuthenticatedUserId(req),
+      getApplicationId(req),
+    );
+
+    res.json(result);
+  },
+);
+
+applicationsRouter.patch(
+  '/:id',
+  validateParams(applicationIdSchema),
+  validateBody(updateApplicationSchema),
+  async (req, res) => {
+    const application = await updateApplication(
+      getAuthenticatedUserId(req),
+      getApplicationId(req),
+      req.body as UpdateApplicationInput,
+    );
+
+    res.json({ application });
+  },
+);
+
+applicationsRouter.delete(
+  '/:id',
+  validateParams(applicationIdSchema),
+  async (req, res) => {
+    await deleteApplication(getAuthenticatedUserId(req), getApplicationId(req));
+    res.status(204).end();
+  },
+);

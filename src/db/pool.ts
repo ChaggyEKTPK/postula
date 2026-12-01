@@ -1,5 +1,13 @@
-import { Pool } from 'pg';
+import { Pool, types } from 'pg';
 import { env } from '../config/env.js';
+
+/**
+ * PostgreSQL devuelve las columnas `date` como objetos `Date` a medianoche,
+ * lo que en JSON aparece como un timestamp con hora y zona. Para campos como
+ * `applications.aplicado_en` queremos conservar `YYYY-MM-DD`, así que se
+ * devuelve el texto tal cual.
+ */
+types.setTypeParser(1082, (value) => value);
 
 /**
  * Pool único de conexiones a PostgreSQL.

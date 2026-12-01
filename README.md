@@ -6,7 +6,7 @@ API REST para registrar y dar seguimiento a postulaciones de empleo: empresas, p
 
 El objetivo es contar con una herramienta personal para organizar la búsqueda de trabajo y, al mismo tiempo, servir como proyecto de portafolio backend construido con TypeScript, Express y PostgreSQL.
 
-> **Estado del proyecto:** Semana 2 en curso. La autenticación ya está implementada y expuesta por HTTP con bcrypt + JWT; falta el CRUD de postulaciones. Están disponibles `GET /health`, `GET /health/ready`, `GET /ready`, `POST /auth/register`, `POST /auth/login` y `GET /me`.
+> **Estado del proyecto:** Semana 2 completada. Auth y CRUD de postulaciones funcionando por HTTP, con historial de estados transaccional, paginación keyset y 44 tests. Faltan contactos, entrevistas y estadísticas.
 >
 > **Última actualización:** 30 de noviembre de 2026.
 
@@ -56,15 +56,16 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - Configuración de build y ejecución en producción.
 - Despliegue de la API en **Render** y base de datos administrada en **Neon**.
 - CI con GitHub Actions: migraciones, typecheck, build y tests.
-- Tests de auth con Vitest y Supertest (unitarios y de integración).
+- **CRUD de postulaciones**: crear, listar con filtros, ver detalle con historial, editar, cambiar estado y borrar.
+- **Historial de estados**: cada cambio se registra en `application_events` dentro de la misma transacción (`SELECT ... FOR UPDATE`).
+- **Paginación keyset** por `(created_at, id)` y filtros por estado, empresa, fechas y texto.
+- Tests de auth y postulaciones con Vitest y Supertest (44 tests).
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
 ### Todavía no implementado
 
-- CRUD de postulaciones.
-- Cambio de estado transaccional y consulta del historial.
 - CRUD de contactos y entrevistas.
-- Filtros, paginación y estadísticas.
+- Estadísticas (`/stats` y `/public/stats`).
 - Documentación Swagger/OpenAPI.
 - Importación de vacantes por URL, búsqueda de vacantes y postulación asistida (fase post-v1).
 
@@ -83,13 +84,14 @@ Cliente HTTP (curl, navegador, frontend)
                 ▼
            src/app.ts
    (middlewares, /health, /ready,
-    /auth, /me, 404 y errores)
+    /auth, /me, /applications,
+    404 y errores)
                 │
-        ┌───────┴──────────────────┐
-        │                          │
-  src/modules/auth         src/middleware/
-  esquemas + servicio       auth, validate, error
-  + rutas HTTP
+        ┌───────┴────────────────────┐
+        │                            │
+  src/modules/auth          src/modules/applications
+  esquemas + servicio        esquemas + servicio
+  + rutas HTTP               + rutas HTTP
         │
         └──────────┐
                    ▼
@@ -471,12 +473,73 @@ El login devuelve un JWT de 7 días. En las rutas protegidas se envía como:
 Authorization: Bearer <token>
 ```
 
+### Postulaciones
+
+Todas las rutas requieren `Authorization: Bearer <token>` y solo operan sobre las postulaciones del usuario autenticado. Un recurso de otro usuario responde `404`.
+
+| Método | Ruta | Respuesta |
+|---|---|---|
+| `POST` | `/applications` | `201` con `{ application }`. |
+| `GET` | `/applications` | `200` con `{ applications, nextCursor }`. |
+| `GET` | `/applications/:id` | `200` con `{ application, events }`. |
+| `PATCH` | `/applications/:id` | `200` con `{ application }`. No acepta `estado`. |
+| `PATCH` | `/applications/:id/estado` | `200` con `{ application, event }`. |
+| `DELETE` | `/applications/:id` | `204` sin cuerpo. |
+
+Crear una postulación:
+
+```bash
+curl -X POST http://localhost:3000/applications \
+  -H 'Authorization: Bearer <token>' \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "empresa": "Acme",
+    "puesto": "Backend Developer",
+    "modalidad": "remoto",
+    "salario_min": 30000,
+    "salario_max": 45000,
+    "url": "https://example.com/vacante"
+  }'
+```
+
+La respuesta `201` incluye la postulación con `estado: "guardada"` y crea el evento inicial `NULL → guardada`.
+
+Listar con filtros y paginación:
+
+```bash
+curl 'http://localhost:3000/applications?estado=aplicado&empresa=acme&limit=20' \
+  -H 'Authorization: Bearer <token>'
+```
+
+| Parámetro | Uso |
+|---|---|
+| `estado` | Uno de los siete estados. |
+| `empresa` | Coincidencia parcial, sin distinguir mayúsculas. |
+| `desde`, `hasta` | Fechas `YYYY-MM-DD` sobre `created_at`. |
+| `q` | Busca en `empresa` y `puesto`. |
+| `limit` | 1–100, por defecto 20. |
+| `cursor` | Valor opaco de `nextCursor` para la página siguiente. |
+
+La paginación es keyset por `(created_at, id)`: no se repiten ni se saltan filas aunque se creen postulaciones entre páginas.
+
+Cambiar el estado:
+
+```bash
+curl -X PATCH http://localhost:3000/applications/<id>/estado \
+  -H 'Authorization: Bearer <token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"estado": "entrevista", "nota": "Llamada agendada"}'
+```
+
+El cambio y el evento se guardan en una sola transacción. Si el estado es el mismo, responde `200` con `event: null` y no duplica historial. La primera vez que pasa a `aplicado`, `aplicado_en` se rellena con la fecha actual si estaba vacío.
+
 ### Códigos de estado
 
 | Código | Uso |
 |---|---|
 | `200` | Petición exitosa. |
 | `201` | Recurso creado. |
+| `204` | Recurso borrado, sin cuerpo. |
 | `400` | Datos inválidos o JSON malformado. |
 | `401` | No autenticado o credenciales inválidas. |
 | `404` | Recurso o ruta no encontrada. |
@@ -509,7 +572,7 @@ npm test
 
 ### Tests
 
-La suite cubre contraseñas, JWT, esquemas Zod, el middleware `requireAuth` y las rutas de auth de punta a punta:
+La suite cubre contraseñas, JWT, esquemas Zod, el middleware `requireAuth`, las rutas de auth y el CRUD de postulaciones:
 
 ```text
 test/
@@ -520,9 +583,11 @@ test/
     schemas.test.ts     normalización de email y límites de Zod
     middleware.test.ts  requireAuth con y sin token
     routes.test.ts      register, login y /me contra PostgreSQL
+  applications/
+    routes.test.ts      CRUD, ownership, transacción de estados y paginación
 ```
 
-Los tests de integración usan la base indicada en `DATABASE_URL` (PostgreSQL local o el servicio de CI) y solo crean correos con prefijo `test-auth-`; al terminar borran esas filas. Si ejecutas `npm test` sin `.env`, `test/setup.ts` usa `postgres://postula:postula@localhost:5432/postula`.
+Los tests de integración usan la base indicada en `DATABASE_URL` (PostgreSQL local o el servicio de CI) y solo crean correos con prefijo `test-auth-` o `test-apps-`; al terminar borran esas filas y, en cascada, sus postulaciones. Si ejecutas `npm test` sin `.env`, `test/setup.ts` usa `postgres://postula:postula@localhost:5432/postula`.
 
 ---
 
@@ -577,29 +642,25 @@ DATABASE_URL="postgresql://...@ep-xxx.../neondb?sslmode=require" \
 
 ---
 
-## Endpoints planificados
+## Endpoints implementados y planificados
 
-Las rutas de autenticación ya están implementadas; se incluyen como referencia. **Las demás todavía no están implementadas** y se documentan para dejar claro el alcance previsto; las rutas exactas pueden ajustarse durante la implementación.
-
-### Autenticación (implementado)
+### Implementados
 
 | Método | Ruta | Descripción |
 |---|---|---|
 | `POST` | `/auth/register` | Registrar un usuario. |
 | `POST` | `/auth/login` | Iniciar sesión y obtener un JWT. |
 | `GET` | `/me` | Obtener el perfil del usuario autenticado. |
+| `GET` | `/applications` | Listar postulaciones con filtros y paginación. |
+| `POST` | `/applications` | Crear una postulación y su evento inicial. |
+| `GET` | `/applications/:id` | Detalle de la postulación con su historial. |
+| `PATCH` | `/applications/:id` | Actualizar campos (no `estado`). |
+| `PATCH` | `/applications/:id/estado` | Cambiar estado y registrar el evento. |
+| `DELETE` | `/applications/:id` | Eliminar la postulación. |
 
-### Postulaciones
+### Planificados
 
-| Método | Ruta | Descripción |
-|---|---|---|
-| `GET` | `/applications` | Listar postulaciones del usuario. |
-| `POST` | `/applications` | Crear una postulación. |
-| `GET` | `/applications/:id` | Obtener una postulación. |
-| `PATCH` | `/applications/:id` | Actualizar una postulación. |
-| `DELETE` | `/applications/:id` | Eliminar una postulación. |
-| `PATCH` | `/applications/:id/estado` | Cambiar el estado y registrar el evento. |
-| `GET` | `/applications/:id/events` | Consultar el historial de estados. |
+Todavía no están implementados; se documentan para dejar claro el alcance previsto.
 
 ### Contactos y entrevistas
 
@@ -680,7 +741,7 @@ La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará d
 - La autenticación usa **JWT HS256** firmado con `JWT_SECRET`, con expiración de 7 días. El payload solo contiene el `sub` (UUID del usuario), no datos sensibles.
 - El login responde con el mismo error para correo inexistente y contraseña incorrecta, para no revelar qué cuentas existen.
 - La API ya expone auth por HTTP; no debe usarse para almacenar datos reales hasta cerrar el CRUD.
-- Las consultas de postulaciones filtrarán por `user_id`; un recurso de otro usuario responderá `404` para no revelar su existencia.
+- Las consultas de postulaciones filtran por `user_id`; un recurso de otro usuario responde `404` para no revelar su existencia.
 - PostgreSQL local se publica solo en `127.0.0.1`, no en toda la red.
 - La conexión a Neon en producción usa TLS (`sslmode=require`).
 - `/auth` limita a 20 intentos por IP cada 15 minutos y la API aplica cabeceras de Helmet.
@@ -768,8 +829,8 @@ La suite de integración necesita PostgreSQL. Levanta el contenedor (`docker com
 | Etapa | Estado | Contenido |
 |---|---|---|
 | Semana 1 | Completada | Repositorio, TypeScript, Express, `/health`, PostgreSQL local, Neon, Render y tag `v0.1.0`. |
-| Semana 2 | En curso | Pool y auth HTTP completados (bcrypt, JWT, Zod, rutas, `/me` y `/ready`); CI y runner de migraciones listos; falta el CRUD de postulaciones. |
-| Semana 3 | Pendiente | Historial de estados, contactos, entrevistas y tests del CRUD. |
+| Semana 2 | Completada | Pool, auth HTTP, migraciones, CI y CRUD de postulaciones con historial y tests. |
+| Semana 3 | Pendiente | Contactos y entrevistas. |
 | Semana 4 | Pendiente | Filtros, paginación keyset, índices y estadísticas. |
 | Semana 5 | Pendiente | Swagger, README final, video y tag `v1.0.0`. |
 | Semana 6 | Pendiente | Sitio web con Astro. |

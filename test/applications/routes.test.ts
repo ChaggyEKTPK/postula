@@ -1,0 +1,359 @@
+import request from 'supertest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { app } from '../../src/app.js';
+import { pool } from '../../src/db/pool.js';
+
+/**
+ * Tests de integración del CRUD de postulaciones.
+ *
+ * Crean dos usuarios (`test-apps-*`) para comprobar el aislamiento por dueño.
+ * El `ON DELETE CASCADE` limpia postulaciones, eventos, contactos y entrevistas.
+ */
+
+const PREFIJO = 'test-apps-';
+const sufijo = Date.now();
+const emailA = `${PREFIJO}a-${sufijo}@example.com`;
+const emailB = `${PREFIJO}b-${sufijo}@example.com`;
+const password = 'Password123!';
+
+let tokenA = '';
+let tokenB = '';
+
+function auth(token: string): { Authorization: string } {
+  return { Authorization: `Bearer ${token}` };
+}
+
+async function crearUsuario(email: string): Promise<string> {
+  await request(app)
+    .post('/auth/register')
+    .send({ email, password, nombre: 'Test' });
+
+  const login = await request(app)
+    .post('/auth/login')
+    .send({ email, password });
+
+  return login.body.token as string;
+}
+
+beforeAll(async () => {
+  tokenA = await crearUsuario(emailA);
+  tokenB = await crearUsuario(emailB);
+});
+
+afterAll(async () => {
+  await pool.query('DELETE FROM users WHERE email LIKE $1', [`${PREFIJO}%`]);
+  await pool.end();
+});
+
+describe('POST /applications', () => {
+  it('crea la postulación con estado guardada y su evento inicial', async () => {
+    const response = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .send({ empresa: 'Acme', puesto: 'Backend' });
+
+    expect(response.status).toBe(201);
+    expect(response.body.application.estado).toBe('guardada');
+    expect(response.body.application.moneda).toBe('MXN');
+    expect(response.body.application.aplicado_en).toBeNull();
+
+    const detalle = await request(app)
+      .get(`/applications/${response.body.application.id}`)
+      .set(auth(tokenA));
+
+    expect(detalle.status).toBe(200);
+    expect(detalle.body.events).toHaveLength(1);
+    expect(detalle.body.events[0].estado_anterior).toBeNull();
+    expect(detalle.body.events[0].estado_nuevo).toBe('guardada');
+  });
+
+  it('acepta estado inicial aplicado y rellena aplicado_en', async () => {
+    const response = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .send({
+        empresa: 'Globex',
+        puesto: 'Frontend',
+        estado: 'aplicado',
+      });
+
+    expect(response.status).toBe(201);
+    expect(response.body.application.estado).toBe('aplicado');
+    expect(response.body.application.aplicado_en).toMatch(
+      /^\d{4}-\d{2}-\d{2}$/,
+    );
+  });
+
+  it('rechaza salario_min mayor que salario_max', async () => {
+    const response = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .send({
+        empresa: 'Initech',
+        puesto: 'QA',
+        salario_min: 50_000,
+        salario_max: 40_000,
+      });
+
+    expect(response.status).toBe(400);
+  });
+
+  it('rechaza campos desconocidos', async () => {
+    const response = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .send({ empresa: 'Acme', puesto: 'Backend', user_id: 'otro' });
+
+    expect(response.status).toBe(400);
+  });
+});
+
+describe('GET /applications', () => {
+  it('solo devuelve las postulaciones del usuario autenticado', async () => {
+    const response = await request(app)
+      .get('/applications')
+      .set(auth(tokenB));
+
+    expect(response.status).toBe(200);
+    expect(response.body.applications).toHaveLength(0);
+    expect(response.body.nextCursor).toBeNull();
+  });
+
+  it('filtra por estado y por empresa', async () => {
+    const aplicadas = await request(app)
+      .get('/applications?estado=aplicado')
+      .set(auth(tokenA));
+
+    expect(aplicadas.status).toBe(200);
+    expect(
+      aplicadas.body.applications.every(
+        (item: { estado: string }) => item.estado === 'aplicado',
+      ),
+    ).toBe(true);
+
+    const porEmpresa = await request(app)
+      .get('/applications?empresa=globex')
+      .set(auth(tokenA));
+
+    expect(porEmpresa.body.applications).toHaveLength(1);
+    expect(porEmpresa.body.applications[0].empresa).toBe('Globex');
+  });
+
+  it('pagina con keyset sin repetir ni saltar filas', async () => {
+    for (const nombre of ['Uno', 'Dos', 'Tres']) {
+      await request(app)
+        .post('/applications')
+        .set(auth(tokenA))
+        .send({ empresa: `Pagina ${nombre}`, puesto: 'Test' });
+    }
+
+    const primera = await request(app)
+      .get('/applications?limit=2')
+      .set(auth(tokenA));
+
+    expect(primera.status).toBe(200);
+    expect(primera.body.applications).toHaveLength(2);
+    expect(primera.body.nextCursor).toBeTruthy();
+
+    const segunda = await request(app)
+      .get(
+        `/applications?limit=2&cursor=${encodeURIComponent(primera.body.nextCursor)}`,
+      )
+      .set(auth(tokenA));
+
+    expect(segunda.status).toBe(200);
+
+    const idsPrimera = primera.body.applications.map(
+      (item: { id: string }) => item.id,
+    );
+    const idsSegunda = segunda.body.applications.map(
+      (item: { id: string }) => item.id,
+    );
+
+    expect(idsPrimera.filter((id: string) => idsSegunda.includes(id))).toEqual(
+      [],
+    );
+  });
+
+  it('responde 400 con un cursor inválido', async () => {
+    const response = await request(app)
+      .get('/applications?cursor=no-es-un-cursor')
+      .set(auth(tokenA));
+
+    expect(response.status).toBe(400);
+  });
+});
+
+describe('GET /applications/:id', () => {
+  it('responde 404 para una postulación de otro usuario', async () => {
+    const creada = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .send({ empresa: 'Umbrella', puesto: 'SRE' });
+
+    const response = await request(app)
+      .get(`/applications/${creada.body.application.id}`)
+      .set(auth(tokenB));
+
+    expect(response.status).toBe(404);
+  });
+
+  it('responde 400 con un id que no es UUID', async () => {
+    const response = await request(app)
+      .get('/applications/123')
+      .set(auth(tokenA));
+
+    expect(response.status).toBe(400);
+  });
+});
+
+describe('PATCH /applications/:id', () => {
+  it('actualiza campos y no permite cambiar el estado', async () => {
+    const creada = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .send({ empresa: 'Hooli', puesto: 'Data' });
+
+    const id = creada.body.application.id as string;
+
+    const conEstado = await request(app)
+      .patch(`/applications/${id}`)
+      .set(auth(tokenA))
+      .send({ estado: 'oferta' });
+
+    expect(conEstado.status).toBe(400);
+
+    const actualizada = await request(app)
+      .patch(`/applications/${id}`)
+      .set(auth(tokenA))
+      .send({ empresa: 'Hooli Renombrada', notas: 'Primera llamada' });
+
+    expect(actualizada.status).toBe(200);
+    expect(actualizada.body.application.empresa).toBe('Hooli Renombrada');
+    expect(actualizada.body.application.notas).toBe('Primera llamada');
+    expect(actualizada.body.application.estado).toBe('guardada');
+  });
+
+  it('responde 400 si un PATCH parcial rompe el rango de salario', async () => {
+    const creada = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .send({
+        empresa: 'Rango',
+        puesto: 'Test',
+        salario_min: 1000,
+        salario_max: 2000,
+      });
+
+    const response = await request(app)
+      .patch(`/applications/${creada.body.application.id}`)
+      .set(auth(tokenA))
+      .send({ salario_max: 500 });
+
+    expect(response.status).toBe(400);
+  });
+});
+
+describe('PATCH /applications/:id/estado', () => {
+  it('cambia el estado y registra el evento en la misma operación', async () => {
+    const creada = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .send({ empresa: 'Estado', puesto: 'Test' });
+
+    const id = creada.body.application.id as string;
+
+    const cambio = await request(app)
+      .patch(`/applications/${id}/estado`)
+      .set(auth(tokenA))
+      .send({ estado: 'entrevista', nota: 'Llamada agendada' });
+
+    expect(cambio.status).toBe(200);
+    expect(cambio.body.application.estado).toBe('entrevista');
+    expect(cambio.body.event.estado_anterior).toBe('guardada');
+    expect(cambio.body.event.estado_nuevo).toBe('entrevista');
+    expect(cambio.body.event.nota).toBe('Llamada agendada');
+
+    const detalle = await request(app)
+      .get(`/applications/${id}`)
+      .set(auth(tokenA));
+
+    expect(detalle.body.events).toHaveLength(2);
+  });
+
+  it('es idempotente con el mismo estado: no crea evento', async () => {
+    const creada = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .send({ empresa: 'Idempotente', puesto: 'Test' });
+
+    const id = creada.body.application.id as string;
+
+    const cambio = await request(app)
+      .patch(`/applications/${id}/estado`)
+      .set(auth(tokenA))
+      .send({ estado: 'guardada' });
+
+    expect(cambio.status).toBe(200);
+    expect(cambio.body.event).toBeNull();
+
+    const detalle = await request(app)
+      .get(`/applications/${id}`)
+      .set(auth(tokenA));
+
+    expect(detalle.body.events).toHaveLength(1);
+  });
+
+  it('responde 404 si la postulación es de otro usuario', async () => {
+    const creada = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .send({ empresa: 'Ajena', puesto: 'Test' });
+
+    const response = await request(app)
+      .patch(`/applications/${creada.body.application.id}/estado`)
+      .set(auth(tokenB))
+      .send({ estado: 'oferta' });
+
+    expect(response.status).toBe(404);
+  });
+});
+
+describe('DELETE /applications/:id', () => {
+  it('borra la postulación y deja de aparecer', async () => {
+    const creada = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .send({ empresa: 'Borrar', puesto: 'Test' });
+
+    const id = creada.body.application.id as string;
+
+    const borrado = await request(app)
+      .delete(`/applications/${id}`)
+      .set(auth(tokenA));
+
+    expect(borrado.status).toBe(204);
+
+    const detalle = await request(app)
+      .get(`/applications/${id}`)
+      .set(auth(tokenA));
+
+    expect(detalle.status).toBe(404);
+  });
+
+  it('responde 404 al borrar dos veces', async () => {
+    const creada = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .send({ empresa: 'Doble', puesto: 'Test' });
+
+    const id = creada.body.application.id as string;
+
+    await request(app).delete(`/applications/${id}`).set(auth(tokenA));
+    const segunda = await request(app)
+      .delete(`/applications/${id}`)
+      .set(auth(tokenA));
+
+    expect(segunda.status).toBe(404);
+  });
+});

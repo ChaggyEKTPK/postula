@@ -3,6 +3,7 @@ import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import { pool } from './db/pool.js';
 import { errorHandler } from './middleware/error.js';
+import { applicationsRouter } from './modules/applications/routes.js';
 import { authRouter, meRouter } from './modules/auth/routes.js';
 
 /**
@@ -79,6 +80,9 @@ app.use('/auth', authLimiter, authRouter);
 
 // `/me` vive fuera de `/auth` a propósito: es el recurso del usuario actual.
 app.use(meRouter);
+
+// CRUD de postulaciones; el router aplica `requireAuth` a todas sus rutas.
+app.use('/applications', applicationsRouter);
 
 // Cualquier ruta no registrada responde JSON en vez de HTML.
 app.use((_req, res) => {
