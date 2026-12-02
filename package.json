@@ -15,7 +15,7 @@
   },
   "keywords": [],
   "author": "Diego Aguilar",
-  "license": "ISC",
+  "license": "MIT",
   "engines": {
     "node": ">=22.9.0"
   },
