@@ -59,12 +59,12 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **Historial de estados**: cada cambio se registra en `application_events` dentro de la misma transacción (`SELECT ... FOR UPDATE`).
 - **Paginación keyset** por `(created_at, id)` y filtros por estado, empresa, fechas y texto.
 - **Contactos y entrevistas** anidados a cada postulación, con ownership en dos niveles y validación de fechas ISO 8601.
-- Tests de auth, postulaciones, contactos y entrevistas con Vitest y Supertest (76 tests).
+- **Estadísticas**: resumen por estado y modalidad, tasas de conversión, entrevistas, contactos, serie de 6 meses y tiempo medio hasta aplicar.
+- Tests de auth, postulaciones, contactos, entrevistas y estadísticas con Vitest y Supertest (85 tests).
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
 ### Todavía no implementado
 
-- Estadísticas (`/stats` y `/public/stats`).
 - Documentación Swagger/OpenAPI.
 - Importación de vacantes por URL, búsqueda de vacantes y postulación asistida (fase post-v1).
 
@@ -84,7 +84,7 @@ Cliente HTTP (curl, navegador, frontend)
            src/app.ts
    (middlewares, /health, /ready,
     /auth, /me, /applications,
-    404 y errores)
+    /stats, 404 y errores)
                 │
         ┌───────┴──────────────────────────┐
         │                                  │
@@ -586,6 +586,31 @@ curl -X POST http://localhost:3000/applications/<id>/interviews \
 
 El listado ordena por `fecha` ascendente (las próximas primero). Crear una entrevista no cambia el estado de la postulación: eso se hace explícitamente con `PATCH /applications/:id/estado`.
 
+### Estadísticas
+
+| Método | Ruta | Auth | Respuesta |
+|---|---|---|---|
+| `GET` | `/stats` | Sí | Resumen del usuario autenticado. |
+| `GET` | `/public/stats` | No | Agregados globales sin datos personales. |
+
+```bash
+curl http://localhost:3000/stats \
+  -H 'Authorization: Bearer <token>'
+
+curl http://localhost:3000/public/stats
+```
+
+`/stats` devuelve:
+
+- Conteos por estado y modalidad.
+- Tasas de respuesta, entrevista y oferta sobre las postulaciones aplicadas (`aplicado_en` no nulo), como cocientes entre 0 y 1 redondeados a 3 decimales.
+- Entrevistas próximas y pasadas, y su resultado.
+- Total de contactos.
+- Serie de los últimos 6 meses con postulaciones y aplicadas.
+- Tiempo medio en días hasta aplicar.
+
+`/public/stats` solo expone `postulaciones`, `entrevistas`, `ofertas`, `empresas` y `actualizado_en`; nunca nombres, correos, IDs ni empresas concretas. Responde con `Cache-Control: public, max-age=60`.
+
 ### Códigos de estado
 
 | Código | Uso |
@@ -642,9 +667,11 @@ test/
     routes.test.ts      CRUD, ownership, validaciones y cascada
   interviews/
     routes.test.ts      CRUD, fechas ISO 8601, ownership y cascada
+  stats/
+    routes.test.ts      conteos, tasas, serie mensual, aislamiento y endpoint público
 ```
 
-Los tests de integración usan la base indicada en `DATABASE_URL` (PostgreSQL local o el servicio de CI) y solo crean correos con prefijo `test-auth-`, `test-apps-`, `test-contacts-` o `test-interviews-`; al terminar borran esas filas y, en cascada, sus postulaciones, contactos y entrevistas. Si ejecutas `npm test` sin `.env`, `test/setup.ts` usa `postgres://postula:postula@localhost:5432/postula`.
+Los tests de integración usan la base indicada en `DATABASE_URL` (PostgreSQL local o el servicio de CI) y solo crean correos con prefijo `test-auth-`, `test-apps-`, `test-contacts-`, `test-interviews-` o `test-stats-`; al terminar borran esas filas y, en cascada, sus postulaciones, contactos y entrevistas. Si ejecutas `npm test` sin `.env`, `test/setup.ts` usa `postgres://postula:postula@localhost:5432/postula`.
 
 ---
 
@@ -722,17 +749,17 @@ DATABASE_URL="postgresql://...@ep-xxx.../neondb?sslmode=require" \
 | `POST` | `/applications/:id/interviews` | Agendar una entrevista. |
 | `PATCH` | `/applications/:id/interviews/:interviewId` | Actualizar una entrevista. |
 | `DELETE` | `/applications/:id/interviews/:interviewId` | Eliminar una entrevista. |
+| `GET` | `/stats` | Estadísticas privadas del usuario. |
+| `GET` | `/public/stats` | Agregados públicos sin datos personales. |
 
 ### Planificados
 
 Todavía no están implementados; se documentan para dejar claro el alcance previsto.
 
-### Estadísticas y documentación
+### Documentación
 
 | Método | Ruta | Descripción |
 |---|---|---|
-| `GET` | `/stats` | Estadísticas privadas del usuario. |
-| `GET` | `/public/stats` | Estadísticas públicas sin datos personales. |
 | `GET` | `/docs` | Documentación interactiva con Swagger. |
 
 ### Importación y búsqueda de vacantes (post-v1, no implementado)
@@ -883,7 +910,7 @@ La suite de integración necesita PostgreSQL. Levanta el contenedor (`docker com
 | Semana 1 | Completada | Repositorio, TypeScript, Express, `/health`, PostgreSQL local, Neon, Render y tag `v0.1.0`. |
 | Semana 2 | Completada | Pool, auth HTTP, migraciones, CI y CRUD de postulaciones con historial y tests. |
 | Semana 3 | Completada | Contactos y entrevistas con ownership en dos niveles, validación de fechas y tests. |
-| Semana 4 | Pendiente | Estadísticas (`/stats` y `/public/stats`). |
+| Semana 4 | Completada | Estadísticas privadas, agregados públicos con caché y tests. |
 | Semana 5 | Pendiente | Swagger, README final, video y tag `v1.0.0`. |
 | Semana 6 | Pendiente | Sitio web con Astro. |
 | Semana 7 | Pendiente | Refactor y mejoras de TypeScript. |

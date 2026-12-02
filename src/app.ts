@@ -5,6 +5,7 @@ import { pool } from './db/pool.js';
 import { errorHandler } from './middleware/error.js';
 import { applicationsRouter } from './modules/applications/routes.js';
 import { authRouter, meRouter } from './modules/auth/routes.js';
+import { publicStatsRouter, statsRouter } from './modules/stats/routes.js';
 
 /**
  * App de Express, separada de `server.ts` a propósito.
@@ -83,6 +84,10 @@ app.use(meRouter);
 
 // CRUD de postulaciones; el router aplica `requireAuth` a todas sus rutas.
 app.use('/applications', applicationsRouter);
+
+// Estadísticas privadas y agregados públicos sin datos personales.
+app.use('/stats', statsRouter);
+app.use('/public/stats', publicStatsRouter);
 
 // Cualquier ruta no registrada responde JSON en vez de HTML.
 app.use((_req, res) => {
