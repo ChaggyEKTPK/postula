@@ -6,8 +6,6 @@ API REST para registrar y dar seguimiento a postulaciones de empleo: empresas, p
 
 El objetivo es contar con una herramienta personal para organizar la búsqueda de trabajo y, al mismo tiempo, servir como proyecto de portafolio backend construido con TypeScript, Express y PostgreSQL.
 
-> **Estado del proyecto:** Semana 3 completada. Auth, CRUD de postulaciones y subrecursos de contactos y entrevistas funcionando por HTTP, con historial de estados transaccional, ownership en dos niveles y 76 tests. Falta estadísticas.
->
 > **Última actualización:** 1 de diciembre de 2026.
 
 ---
