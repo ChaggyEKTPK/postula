@@ -918,6 +918,15 @@ La suite de integración necesita PostgreSQL. Levanta el contenedor (`docker com
 | Semana 9 | Pendiente | Aplicar + iterar; bitácora de aprendizaje. |
 | Post-v1 | Opcional | Importar vacantes por URL, buscar vacantes en fuentes permitidas y postulación asistida; orden y tags por definir tras `v1.0.0`. |
 
+### Pendientes para `v1.0.0`
+
+- [ ] Documentación Swagger/OpenAPI en `/docs`.
+- [ ] Seed de datos demo (`npm run db:seed`) para el portafolio.
+- [ ] CORS con allowlist para el sitio Astro.
+- [ ] Logging estructurado con `pino` y request id.
+- [ ] Rate limit en `/public/stats` si el sitio recibe tráfico.
+- [ ] README final, video corto y tag `v1.0.0`.
+
 ---
 
 ## Contribución
