@@ -6,9 +6,9 @@ API REST para registrar y dar seguimiento a postulaciones de empleo: empresas, p
 
 El objetivo es contar con una herramienta personal para organizar la búsqueda de trabajo y, al mismo tiempo, servir como proyecto de portafolio backend construido con TypeScript, Express y PostgreSQL.
 
-> **Estado del proyecto:** Semana 2 completada. Auth y CRUD de postulaciones funcionando por HTTP, con historial de estados transaccional, paginación keyset y 44 tests. Faltan contactos, entrevistas y estadísticas.
+> **Estado del proyecto:** Semana 3 completada. Auth, CRUD de postulaciones y subrecursos de contactos y entrevistas funcionando por HTTP, con historial de estados transaccional, ownership en dos niveles y 76 tests. Falta estadísticas.
 >
-> **Última actualización:** 30 de noviembre de 2026.
+> **Última actualización:** 1 de diciembre de 2026.
 
 ---
 
@@ -52,6 +52,7 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - Apagado limpio con `SIGTERM`/`SIGINT` y `pool.end()`.
 - Migraciones SQL con runner propio (`npm run db:migrate`), tabla `schema_migrations` y checksums.
 - Migración `002_hardening.sql`: trigger de `updated_at`, email insensible a mayúsculas, índices y checks de integridad.
+- Migración `003_contacts_interviews.sql`: `updated_at` y triggers para contactos y entrevistas.
 - Tipos de Express para `req.user`.
 - Configuración de build y ejecución en producción.
 - Despliegue de la API en **Render** y base de datos administrada en **Neon**.
@@ -59,12 +60,12 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **CRUD de postulaciones**: crear, listar con filtros, ver detalle con historial, editar, cambiar estado y borrar.
 - **Historial de estados**: cada cambio se registra en `application_events` dentro de la misma transacción (`SELECT ... FOR UPDATE`).
 - **Paginación keyset** por `(created_at, id)` y filtros por estado, empresa, fechas y texto.
-- Tests de auth y postulaciones con Vitest y Supertest (44 tests).
+- **Contactos y entrevistas** anidados a cada postulación, con ownership en dos niveles y validación de fechas ISO 8601.
+- Tests de auth, postulaciones, contactos y entrevistas con Vitest y Supertest (76 tests).
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
 ### Todavía no implementado
 
-- CRUD de contactos y entrevistas.
 - Estadísticas (`/stats` y `/public/stats`).
 - Documentación Swagger/OpenAPI.
 - Importación de vacantes por URL, búsqueda de vacantes y postulación asistida (fase post-v1).
@@ -87,11 +88,12 @@ Cliente HTTP (curl, navegador, frontend)
     /auth, /me, /applications,
     404 y errores)
                 │
-        ┌───────┴────────────────────┐
-        │                            │
-  src/modules/auth          src/modules/applications
-  esquemas + servicio        esquemas + servicio
-  + rutas HTTP               + rutas HTTP
+        ┌───────┴──────────────────────────┐
+        │                                  │
+  src/modules/*                    src/middleware/
+  (auth, applications,             auth, validate, error
+   contacts, interviews)
+  esquemas + servicio + rutas HTTP
         │
         └──────────┐
                    ▼
@@ -335,7 +337,7 @@ No publiques esta cadena. Configúrala directamente en las variables de entorno 
 
 ## Base de datos
 
-La migración `src/db/migrations/001_init.sql` crea el esquema inicial y `src/db/migrations/002_hardening.sql` agrega el trigger de `updated_at`, el índice de email insensible a mayúsculas, índices faltantes y checks de integridad. Ambas se aplican con `npm run db:migrate`, que registra el avance en `schema_migrations`.
+La migración `src/db/migrations/001_init.sql` crea el esquema inicial, `src/db/migrations/002_hardening.sql` agrega el trigger de `updated_at`, el índice de email insensible a mayúsculas, índices faltantes y checks de integridad, y `src/db/migrations/003_contacts_interviews.sql` añade `updated_at` y sus triggers a contactos y entrevistas. Se aplican con `npm run db:migrate`, que registra el avance en `schema_migrations`.
 
 ```mermaid
 erDiagram
@@ -369,8 +371,8 @@ erDiagram
 - Las relaciones usan `ON DELETE CASCADE`: al borrar un usuario se borran sus postulaciones y, en cascada, sus eventos, contactos y entrevistas.
 - Los `CHECK` de la base rechazan estados, modalidades, resultados y salarios inválidos.
 - `users.email` es único sin distinguir mayúsculas/minúsculas mediante un índice sobre `lower(email)`.
-- `applications.updated_at` se actualiza automáticamente con el trigger `applications_set_updated_at`.
-- `contacts(application_id)` tiene índice propio y `applications(user_id, created_at DESC, id DESC)` queda listo para paginación keyset.
+- `applications.updated_at`, `contacts.updated_at` e `interviews.updated_at` se actualizan automáticamente con triggers (`applications_set_updated_at`, `contacts_set_updated_at` e `interviews_set_updated_at`).
+- `contacts(application_id)` tiene índice propio, `interviews(application_id, fecha)` sirve para ordenar entrevistas y `applications(user_id, created_at DESC, id DESC)` queda listo para paginación keyset.
 - Los índices están pensados para listar postulaciones recientes, filtrar por estado y consultar el historial y las entrevistas.
 
 > Regla de negocio prevista: cada cambio de `estado` en `applications` debe insertar una fila en `application_events` dentro de la misma transacción.
@@ -533,6 +535,59 @@ curl -X PATCH http://localhost:3000/applications/<id>/estado \
 
 El cambio y el evento se guardan en una sola transacción. Si el estado es el mismo, responde `200` con `event: null` y no duplica historial. La primera vez que pasa a `aplicado`, `aplicado_en` se rellena con la fecha actual si estaba vacío.
 
+### Contactos y entrevistas
+
+Contactos y entrevistas son subrecursos de una postulación. Todas las rutas requieren `Authorization: Bearer <token>`; si la postulación no pertenece al usuario, responden `404` igual que si no existiera.
+
+#### Contactos
+
+| Método | Ruta | Respuesta |
+|---|---|---|
+| `GET` | `/applications/:id/contacts` | `200` con `{ contacts }`. |
+| `POST` | `/applications/:id/contacts` | `201` con `{ contact }`. |
+| `PATCH` | `/applications/:id/contacts/:contactId` | `200` con `{ contact }`. |
+| `DELETE` | `/applications/:id/contacts/:contactId` | `204` sin cuerpo. |
+
+Crear un contacto:
+
+```bash
+curl -X POST http://localhost:3000/applications/<id>/contacts \
+  -H 'Authorization: Bearer <token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"nombre":"Ana Pérez","rol":"Reclutadora","email":"ana@example.com","linkedin":"https://linkedin.com/in/ana"}'
+```
+
+`nombre` es obligatorio (1–120). `rol` (máx. 80), `email`, `linkedin` y `notas` (máx. 2000) son opcionales; una cadena vacía o `null` los guarda como `null`. El listado va del más antiguo al más nuevo.
+
+#### Entrevistas
+
+| Método | Ruta | Respuesta |
+|---|---|---|
+| `GET` | `/applications/:id/interviews` | `200` con `{ interviews }`. |
+| `POST` | `/applications/:id/interviews` | `201` con `{ interview }`. |
+| `PATCH` | `/applications/:id/interviews/:interviewId` | `200` con `{ interview }`. |
+| `DELETE` | `/applications/:id/interviews/:interviewId` | `204` sin cuerpo. |
+
+Agendar una entrevista:
+
+```bash
+curl -X POST http://localhost:3000/applications/<id>/interviews \
+  -H 'Authorization: Bearer <token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"etapa":"Técnica","fecha":"2026-12-10T15:00:00-06:00","modalidad":"videollamada","entrevistador":"Ana"}'
+```
+
+| Campo | Regla |
+|---|---|
+| `etapa` | Obligatorio, texto libre de 1–80 caracteres. |
+| `fecha` | Obligatorio, ISO 8601 **con zona horaria** (`...Z` o `-06:00`). |
+| `modalidad` | Opcional: `presencial`, `videollamada`, `telefonica` u `otra`. |
+| `entrevistador` | Opcional, máx. 120. |
+| `notas` | Opcional, máx. 2000. |
+| `resultado` | `pendiente` por defecto; también `paso` o `no_paso`. |
+
+El listado ordena por `fecha` ascendente (las próximas primero). Crear una entrevista no cambia el estado de la postulación: eso se hace explícitamente con `PATCH /applications/:id/estado`.
+
 ### Códigos de estado
 
 | Código | Uso |
@@ -572,7 +627,7 @@ npm test
 
 ### Tests
 
-La suite cubre contraseñas, JWT, esquemas Zod, el middleware `requireAuth`, las rutas de auth y el CRUD de postulaciones:
+La suite cubre contraseñas, JWT, esquemas Zod, el middleware `requireAuth`, las rutas de auth, el CRUD de postulaciones y los subrecursos de contactos y entrevistas:
 
 ```text
 test/
@@ -585,9 +640,13 @@ test/
     routes.test.ts      register, login y /me contra PostgreSQL
   applications/
     routes.test.ts      CRUD, ownership, transacción de estados y paginación
+  contacts/
+    routes.test.ts      CRUD, ownership, validaciones y cascada
+  interviews/
+    routes.test.ts      CRUD, fechas ISO 8601, ownership y cascada
 ```
 
-Los tests de integración usan la base indicada en `DATABASE_URL` (PostgreSQL local o el servicio de CI) y solo crean correos con prefijo `test-auth-` o `test-apps-`; al terminar borran esas filas y, en cascada, sus postulaciones. Si ejecutas `npm test` sin `.env`, `test/setup.ts` usa `postgres://postula:postula@localhost:5432/postula`.
+Los tests de integración usan la base indicada en `DATABASE_URL` (PostgreSQL local o el servicio de CI) y solo crean correos con prefijo `test-auth-`, `test-apps-`, `test-contacts-` o `test-interviews-`; al terminar borran esas filas y, en cascada, sus postulaciones, contactos y entrevistas. Si ejecutas `npm test` sin `.env`, `test/setup.ts` usa `postgres://postula:postula@localhost:5432/postula`.
 
 ---
 
@@ -657,23 +716,18 @@ DATABASE_URL="postgresql://...@ep-xxx.../neondb?sslmode=require" \
 | `PATCH` | `/applications/:id` | Actualizar campos (no `estado`). |
 | `PATCH` | `/applications/:id/estado` | Cambiar estado y registrar el evento. |
 | `DELETE` | `/applications/:id` | Eliminar la postulación. |
+| `GET` | `/applications/:id/contacts` | Listar contactos de la postulación. |
+| `POST` | `/applications/:id/contacts` | Crear un contacto. |
+| `PATCH` | `/applications/:id/contacts/:contactId` | Actualizar un contacto. |
+| `DELETE` | `/applications/:id/contacts/:contactId` | Eliminar un contacto. |
+| `GET` | `/applications/:id/interviews` | Listar entrevistas de la postulación. |
+| `POST` | `/applications/:id/interviews` | Agendar una entrevista. |
+| `PATCH` | `/applications/:id/interviews/:interviewId` | Actualizar una entrevista. |
+| `DELETE` | `/applications/:id/interviews/:interviewId` | Eliminar una entrevista. |
 
 ### Planificados
 
 Todavía no están implementados; se documentan para dejar claro el alcance previsto.
-
-### Contactos y entrevistas
-
-| Método | Ruta | Descripción |
-|---|---|---|
-| `GET` | `/applications/:id/contacts` | Listar contactos. |
-| `POST` | `/applications/:id/contacts` | Crear un contacto. |
-| `PATCH` | `/applications/:id/contacts/:contactId` | Actualizar un contacto. |
-| `DELETE` | `/applications/:id/contacts/:contactId` | Eliminar un contacto. |
-| `GET` | `/applications/:id/interviews` | Listar entrevistas. |
-| `POST` | `/applications/:id/interviews` | Agendar una entrevista. |
-| `PATCH` | `/applications/:id/interviews/:interviewId` | Actualizar una entrevista. |
-| `DELETE` | `/applications/:id/interviews/:interviewId` | Eliminar una entrevista. |
 
 ### Estadísticas y documentación
 
@@ -830,8 +884,8 @@ La suite de integración necesita PostgreSQL. Levanta el contenedor (`docker com
 |---|---|---|
 | Semana 1 | Completada | Repositorio, TypeScript, Express, `/health`, PostgreSQL local, Neon, Render y tag `v0.1.0`. |
 | Semana 2 | Completada | Pool, auth HTTP, migraciones, CI y CRUD de postulaciones con historial y tests. |
-| Semana 3 | Pendiente | Contactos y entrevistas. |
-| Semana 4 | Pendiente | Filtros, paginación keyset, índices y estadísticas. |
+| Semana 3 | Completada | Contactos y entrevistas con ownership en dos niveles, validación de fechas y tests. |
+| Semana 4 | Pendiente | Estadísticas (`/stats` y `/public/stats`). |
 | Semana 5 | Pendiente | Swagger, README final, video y tag `v1.0.0`. |
 | Semana 6 | Pendiente | Sitio web con Astro. |
 | Semana 7 | Pendiente | Refactor y mejoras de TypeScript. |

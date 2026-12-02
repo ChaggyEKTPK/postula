@@ -119,7 +119,7 @@ function decodeCursor(raw: string): CursorPayload {
 
     const { c, i } = parsed as Record<string, unknown>;
 
-    if (typeof c !== 'string' || Number.isNaN(Date.parse(c))) {
+    if (typeof c !== 'string' || !z.iso.datetime().safeParse(c).success) {
       throw new Error('cursor');
     }
 

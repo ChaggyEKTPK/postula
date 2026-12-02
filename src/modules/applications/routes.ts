@@ -8,6 +8,8 @@ import {
   validateParams,
   validateQuery,
 } from '../../middleware/validate.js';
+import { contactsRouter } from '../contacts/routes.js';
+import { interviewsRouter } from '../interviews/routes.js';
 import {
   applicationIdSchema,
   createApplicationSchema,
@@ -37,6 +39,10 @@ import {
 export const applicationsRouter = Router();
 
 applicationsRouter.use(requireAuth);
+
+// Subrecursos anidados. Cada router valida el `:id` y el ownership.
+applicationsRouter.use('/:id/contacts', contactsRouter);
+applicationsRouter.use('/:id/interviews', interviewsRouter);
 
 /**
  * Express 5 tipa los params como `string | string[]`. `validateParams` ya
