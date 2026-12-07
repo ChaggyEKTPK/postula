@@ -61,7 +61,11 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **Contactos y entrevistas** anidados a cada postulación, con ownership en dos niveles y validación de fechas ISO 8601.
 - **Estadísticas**: resumen por estado y modalidad, tasas de conversión, entrevistas, contactos, serie de 6 meses y tiempo medio hasta aplicar.
 - **Documentación OpenAPI 3.1** en `docs/openapi.yaml`, Swagger UI en `/docs` y especificación descargable en `/openapi.json`.
-- Tests de auth, postulaciones, contactos, entrevistas, estadísticas y documentación con Vitest y Supertest (104 tests).
+- **Seed demo idempotente** (`npm run db:seed`) con usuario, 12 postulaciones, contactos, entrevistas e historial coherente; bloqueado en producción y contra bases remotas.
+- **CORS con allowlist** configurable por `CORS_ORIGINS`, preflight con caché y `X-Request-Id` expuesto al frontend.
+- **Logs JSON con `pino`**, id de correlación por petición, redacción de credenciales y exclusión de los chequeos de salud.
+- **Rate limit** de `/public/stats` (60 peticiones por IP cada minuto).
+- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, documentación, seed, CORS, logging y rate limit con Vitest y Supertest (116 tests).
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
 ### Todavía no implementado
@@ -123,7 +127,9 @@ En local, PostgreSQL corre en un contenedor de Docker. En producción, la API de
 | bcryptjs | Hash de contraseñas (implementado) |
 | jsonwebtoken | Firma y verificación de JWT (implementado) |
 | Helmet | Cabeceras HTTP de seguridad |
-| express-rate-limit | Límite de intentos en `/auth` |
+| express-rate-limit | Límite de intentos en `/auth` y de peticiones a `/public/stats` |
+| cors | Allowlist de orígenes y preflight |
+| pino + pino-http | Logs JSON y registro de peticiones |
 | swagger-ui-express + yaml | Swagger UI y carga del contrato OpenAPI |
 | tsx | Ejecución de TypeScript en desarrollo |
 | Vitest + Supertest | Tests unitarios y de integración |
@@ -259,8 +265,10 @@ npm run dev
 Salida esperada:
 
 ```text
-Postula escuchando en http://localhost:3000
+{"level":30,"time":"2026-12-07T12:00:00.000Z","service":"postula","port":3000,"msg":"Postula escuchando"}
 ```
+
+Los logs son JSON en stdout para que Render pueda filtrarlos por `level`, `reqId` o `statusCode`. Cada respuesta incluye `X-Request-Id`: si el cliente manda uno válido se reutiliza; si no, se genera un UUID. Las cabeceras `authorization`, `cookie` y `set-cookie` se redactan, y los chequeos `/health` y `/ready` no se registran.
 
 `tsx watch` reinicia el servidor automáticamente cuando cambias un archivo de `src/`.
 
@@ -302,6 +310,8 @@ El archivo `.env.example` documenta las variables necesarias:
 ```dotenv
 NODE_ENV=development
 PORT=3000
+LOG_LEVEL=info
+CORS_ORIGINS=http://localhost:4321
 DATABASE_URL=postgres://postula:postula@localhost:5432/postula
 JWT_SECRET=reemplaza-esto-con-la-salida-de-openssl-rand-hex-32
 ```
@@ -310,6 +320,8 @@ JWT_SECRET=reemplaza-esto-con-la-salida-de-openssl-rand-hex-32
 |---|---|---|---|
 | `NODE_ENV` | No | `development` | Entorno: `development`, `production` o `test`. |
 | `PORT` | No | `3000` | Puerto HTTP donde escucha la API. |
+| `LOG_LEVEL` | No | `info` | Nivel de `pino`: `fatal`, `error`, `warn`, `info`, `debug`, `trace` o `silent`. En tests se fuerza `silent`. |
+| `CORS_ORIGINS` | No | `http://localhost:4321` fuera de producción | Orígenes permitidos, separados por comas y sin ruta final. En producción, si se omite, solo se acepta el mismo origen. |
 | `DATABASE_URL` | Sí | — | Cadena de conexión a PostgreSQL. Debe empezar por `postgres://` o `postgresql://`. |
 | `JWT_SECRET` | Sí | — | Secreto para firmar JWT. Mínimo 32 caracteres; se rechaza el valor de ejemplo. |
 
@@ -376,6 +388,23 @@ erDiagram
 - Los índices están pensados para listar postulaciones recientes, filtrar por estado y consultar el historial y las entrevistas.
 
 > Regla de negocio prevista: cada cambio de `estado` en `applications` debe insertar una fila en `application_events` dentro de la misma transacción.
+
+### Datos demo (solo local)
+
+```bash
+npm run db:seed
+```
+
+Crea el usuario `demo@postula.local` con contraseña `Demo1234!` y un conjunto de 12 postulaciones repartidas en seis meses, con 5 contactos, 5 entrevistas e historial de estados coherente para que `/stats` muestre conversiones y tiempos reales.
+
+El seed es idempotente: conserva el `id` del usuario demo y reemplaza únicamente sus postulaciones y datos dependientes dentro de una transacción. Puedes ejecutarlo las veces que quieras.
+
+Por seguridad, se niega a ejecutarse si:
+
+- `NODE_ENV=production`.
+- El host de `DATABASE_URL` no es `localhost`, `127.0.0.1` o `::1`.
+
+Así un `.env` de desarrollo apuntando a Neon tampoco recibe datos demo. No existe una opción `--force`.
 
 ### Modelo futuro para importación y búsqueda (no implementado)
 
@@ -643,7 +672,7 @@ En producción se sirven en `https://postula-gnrq.onrender.com/docs` y `https://
 | `401` | No autenticado o credenciales inválidas. |
 | `404` | Recurso o ruta no encontrada. |
 | `409` | Conflicto, por ejemplo email duplicado. |
-| `429` | Demasiados intentos en `/auth` (20 por IP cada 15 minutos). |
+| `429` | Demasiados intentos en `/auth` (20 por IP cada 15 minutos) o demasiadas peticiones a `/public/stats` (60 por IP cada minuto). |
 | `500` | Error interno. |
 | `503` | Base de datos no disponible en `/ready`. |
 
@@ -658,6 +687,7 @@ En producción se sirven en `https://postula-gnrq.onrender.com/docs` y `https://
 | `npm start` | `node --env-file-if-exists=.env dist/server.js` | Ejecuta el build compilado. |
 | `npm run typecheck` | `tsc --noEmit && tsc --noEmit -p tsconfig.test.json` | Verifica tipos de `src/` y de `test/`. |
 | `npm run db:migrate` | `tsx --env-file-if-exists=.env src/db/migrate.ts` | Aplica migraciones pendientes. Acepta `--status` y `--baseline`. |
+| `npm run db:seed` | `tsx --env-file-if-exists=.env src/db/seed-cli.ts` | Carga los datos demo locales. Bloqueado en producción y con bases remotas. |
 | `npm test` | `vitest run` | Ejecuta la suite de tests. |
 | `npm run test:watch` | `vitest` | Tests en modo interactivo. |
 
@@ -690,9 +720,15 @@ test/
     routes.test.ts      CRUD, fechas ISO 8601, ownership y cascada
   stats/
     routes.test.ts      conteos, tasas, serie mensual, aislamiento y endpoint público
+  db/
+    seed.test.ts        datos demo, estados coherentes e idempotencia
+  cors.test.ts          allowlist, preflight y peticiones sin Origin
+  logging.test.ts       X-Request-Id generado, reutilizado y validado
+  public-stats/
+    rate-limit.test.ts  bloqueo de la petición 61 con 429
 ```
 
-Los tests de integración usan la base indicada en `DATABASE_URL` (PostgreSQL local o el servicio de CI) y solo crean correos con prefijo `test-auth-`, `test-apps-`, `test-contacts-`, `test-interviews-` o `test-stats-`; al terminar borran esas filas y, en cascada, sus postulaciones, contactos y entrevistas. Si ejecutas `npm test` sin `.env`, `test/setup.ts` usa `postgres://postula:postula@localhost:5432/postula`.
+Los tests de integración usan la base indicada en `DATABASE_URL` (PostgreSQL local o el servicio de CI) y solo crean correos con prefijo `test-auth-`, `test-apps-`, `test-contacts-`, `test-interviews-`, `test-stats-` o `test-seed-`; al terminar borran esas filas y, en cascada, sus postulaciones, contactos y entrevistas. Si ejecutas `npm test` sin `.env`, `test/setup.ts` usa `postgres://postula:postula@localhost:5432/postula`.
 
 ---
 
@@ -836,7 +872,10 @@ La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará d
 - Las consultas de postulaciones filtran por `user_id`; un recurso de otro usuario responde `404` para no revelar su existencia.
 - PostgreSQL local se publica solo en `127.0.0.1`, no en toda la red.
 - La conexión a Neon en producción usa TLS (`sslmode=require`).
-- `/auth` limita a 20 intentos por IP cada 15 minutos y la API aplica cabeceras de Helmet.
+- `/auth` limita a 20 intentos por IP cada 15 minutos, `/public/stats` a 60 por minuto y la API aplica cabeceras de Helmet.
+- CORS usa una allowlist explícita (`CORS_ORIGINS`), nunca `*` con credenciales. Las peticiones sin `Origin` (curl, health checks) se permiten porque no hay navegador que las bloquee.
+- El seed demo está bloqueado en producción y contra hosts remotos; no existe una bandera para forzarlo.
+- Los logs de `pino` redactan `authorization`, `cookie` y `set-cookie`, y no registran cuerpos de petición.
 - La documentación (`/docs`, `/openapi.json`) es pública. La CSP se relaja solo en `/docs` para permitir los estilos y el script de arranque de Swagger UI; el resto de la API conserva la política estricta.
 - La importación por URL deberá validar esquema y host, bloquear direcciones internas/privadas, aplicar timeouts y limitar el tamaño de respuesta para reducir riesgos de SSRF.
 - La postulación asistida no almacenará credenciales de portales ni enviará solicitudes automáticamente.
@@ -925,7 +964,7 @@ La suite de integración necesita PostgreSQL. Levanta el contenedor (`docker com
 | Semana 2 | Completada | Pool, auth HTTP, migraciones, CI y CRUD de postulaciones con historial y tests. |
 | Semana 3 | Completada | Contactos y entrevistas con ownership en dos niveles, validación de fechas y tests. |
 | Semana 4 | Completada | Estadísticas privadas, agregados públicos con caché y tests. |
-| Semana 5 | En curso | Swagger/OpenAPI completado; faltan seed demo, CORS/logging, README final, video y tag `v1.0.0`. |
+| Semana 5 | Completada | Swagger/OpenAPI, seed demo, CORS, logging, README final y tag `v1.0.0`. |
 | Semana 6 | Pendiente | Sitio web con Astro. |
 | Semana 7 | Pendiente | Refactor y mejoras de TypeScript. |
 | Semana 8 | Pendiente | Uso real, retroalimentación y ajustes. |
