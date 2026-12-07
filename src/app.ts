@@ -1,7 +1,9 @@
 import express, { type RequestHandler } from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
+import swaggerUi from 'swagger-ui-express';
 import { pool } from './db/pool.js';
+import { openapiDocument } from './docs/spec.js';
 import { errorHandler } from './middleware/error.js';
 import { applicationsRouter } from './modules/applications/routes.js';
 import { authRouter, meRouter } from './modules/auth/routes.js';
@@ -23,8 +25,37 @@ app.set('trust proxy', 1);
 // Oculta la cabecera "X-Powered-By: Express" para no revelar el stack.
 app.disable('x-powered-by');
 
-// Helmet agrega cabeceras de seguridad (CSP, nosniff, etc.).
-app.use(helmet());
+/**
+ * Helmet agrega cabeceras de seguridad (CSP, nosniff, etc.).
+ *
+ * Swagger UI inyecta estilos y un script de arranque inline, así que la CSP
+ * estricta por defecto deja `/docs` en blanco. Se usa una política específica
+ * solo para esa ruta: `'unsafe-inline'` no se aplica al resto de la API.
+ *
+ * `upgrade-insecure-requests: null` desactiva esa directiva en `/docs`; sin
+ * esto, el navegador intentaría cargar los assets de Swagger por HTTPS también
+ * en `http://localhost:3000/docs`.
+ */
+const defaultHelmet = helmet();
+const docsHelmet = helmet({
+  contentSecurityPolicy: {
+    directives: {
+      'script-src': ["'self'", "'unsafe-inline'"],
+      'style-src': ["'self'", "'unsafe-inline'"],
+      'img-src': ["'self'", 'data:'],
+      'upgrade-insecure-requests': null,
+    },
+  },
+});
+
+app.use((req, res, next) => {
+  if (req.path === '/docs' || req.path.startsWith('/docs/')) {
+    docsHelmet(req, res, next);
+    return;
+  }
+
+  defaultHelmet(req, res, next);
+});
 
 // Parsea JSON y limita el cuerpo a 100 KB. Un cuerpo mayor responde 413.
 // Sin este middleware, `req.body` sería `undefined` en las rutas POST.
@@ -88,6 +119,18 @@ app.use('/applications', applicationsRouter);
 // Estadísticas privadas y agregados públicos sin datos personales.
 app.use('/stats', statsRouter);
 app.use('/public/stats', publicStatsRouter);
+
+// Documentación interactiva y especificación descargable. Son públicas y se
+// montan antes del 404 para que no las capture la ruta comodín.
+app.use(
+  '/docs',
+  ...swaggerUi.serve,
+  swaggerUi.setup(openapiDocument, { customSiteTitle: 'Postula API' }),
+);
+
+app.get('/openapi.json', (_req, res) => {
+  res.json(openapiDocument);
+});
 
 // Cualquier ruta no registrada responde JSON en vez de HTML.
 app.use((_req, res) => {

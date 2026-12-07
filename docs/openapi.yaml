@@ -1,0 +1,1546 @@
+openapi: 3.1.0
+info:
+  title: Postula API
+  version: 0.1.0
+  description: |
+    API REST para registrar y dar seguimiento a postulaciones de empleo:
+    empresas, puestos, estados, contactos, entrevistas y estadísticas.
+
+    Todas las rutas privadas requieren un JWT obtenido en `POST /auth/login`.
+    El token se envía en la cabecera `Authorization: Bearer <token>` y expira a
+    los 7 días.
+  contact:
+    name: Diego Aguilar
+    url: https://github.com/ChaggyEKTPK/postula
+  license:
+    name: MIT
+    identifier: MIT
+externalDocs:
+  description: Repositorio del proyecto
+  url: https://github.com/ChaggyEKTPK/postula
+servers:
+  - url: http://localhost:3000
+    description: Desarrollo local
+  - url: https://postula-gnrq.onrender.com
+    description: Producción en Render
+tags:
+  - name: Salud
+    description: Comprobaciones de liveness y readiness.
+  - name: Autenticación
+    description: Registro, login y perfil del usuario actual.
+  - name: Postulaciones
+    description: CRUD y cambios de estado de las postulaciones.
+  - name: Contactos
+    description: Personas de contacto asociadas a una postulación.
+  - name: Entrevistas
+    description: Entrevistas asociadas a una postulación.
+  - name: Estadísticas
+    description: Métricas privadas y agregados públicos.
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      tags: [Salud]
+      summary: Liveness
+      description: Responde mientras el proceso esté vivo. No consulta la base de datos.
+      operationId: getHealth
+      security: []
+      responses:
+        '200':
+          description: El proceso está vivo.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: ok
+  /ready:
+    get:
+      tags: [Salud]
+      summary: Readiness
+      description: Comprueba con `SELECT 1` que la API puede hablar con PostgreSQL.
+      operationId: getReady
+      security: []
+      responses:
+        '200':
+          description: La base de datos responde.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ready'
+              example:
+                status: ready
+        '503':
+          description: La base de datos no está disponible.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotReady'
+              example:
+                status: not_ready
+  /health/ready:
+    get:
+      tags: [Salud]
+      summary: Readiness (alias)
+      description: Alias de `/ready` con la convención de Render y Kubernetes.
+      operationId: getHealthReady
+      security: []
+      responses:
+        '200':
+          description: La base de datos responde.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ready'
+        '503':
+          description: La base de datos no está disponible.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotReady'
+  /auth/register:
+    post:
+      tags: [Autenticación]
+      summary: Registrar un usuario
+      description: Crea la cuenta y devuelve el usuario público, nunca el hash.
+      operationId: registerUser
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              email: diego@example.com
+              password: Password123!
+              nombre: Diego Aguilar
+      responses:
+        '201':
+          description: Usuario creado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+              example:
+                user:
+                  id: 11111111-1111-4111-8111-111111111111
+                  email: diego@example.com
+                  nombre: Diego Aguilar
+                  created_at: '2026-12-01T10:00:00.000Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /auth/login:
+    post:
+      tags: [Autenticación]
+      summary: Iniciar sesión
+      description: Devuelve un JWT y el usuario público si las credenciales son correctas.
+      operationId: loginUser
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: diego@example.com
+              password: Password123!
+      responses:
+        '200':
+          description: Credenciales válidas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+              example:
+                token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.ejemplo.firma
+                user:
+                  id: 11111111-1111-4111-8111-111111111111
+                  email: diego@example.com
+                  nombre: Diego Aguilar
+                  created_at: '2026-12-01T10:00:00.000Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /me:
+    get:
+      tags: [Autenticación]
+      summary: Perfil del usuario actual
+      operationId: getMe
+      responses:
+        '200':
+          description: Datos del usuario autenticado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /applications:
+    get:
+      tags: [Postulaciones]
+      summary: Listar postulaciones
+      description: |
+        Devuelve las postulaciones del usuario ordenadas de la más reciente a la
+        más antigua. La paginación es keyset: envía `nextCursor` en `cursor`
+        para obtener la página siguiente.
+      operationId: listApplications
+      parameters:
+        - name: estado
+          in: query
+          description: Filtra por estado actual.
+          schema:
+            $ref: '#/components/schemas/Estado'
+        - name: empresa
+          in: query
+          description: Búsqueda parcial por empresa.
+          schema:
+            type: string
+            maxLength: 200
+        - name: desde
+          in: query
+          description: Fecha mínima de creación (`YYYY-MM-DD`).
+          schema:
+            type: string
+            format: date
+        - name: hasta
+          in: query
+          description: Fecha máxima de creación (`YYYY-MM-DD`).
+          schema:
+            type: string
+            format: date
+        - name: q
+          in: query
+          description: Búsqueda de texto en empresa o puesto.
+          schema:
+            type: string
+            maxLength: 200
+        - name: limit
+          in: query
+          description: Tamaño de página (1 a 100).
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          description: Cursor opaco devuelto en `nextCursor`.
+          schema:
+            type: string
+            maxLength: 500
+      responses:
+        '200':
+          description: Página de postulaciones.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationList'
+              example:
+                applications:
+                  - id: 11111111-1111-4111-8111-111111111111
+                    empresa: Acme
+                    puesto: Backend Developer
+                    url: https://acme.example/jobs/1
+                    modalidad: remoto
+                    ubicacion: CDMX
+                    salario_min: 40000
+                    salario_max: 60000
+                    moneda: MXN
+                    estado: aplicado
+                    fuente: LinkedIn
+                    notas: Envié CV y carta.
+                    aplicado_en: '2026-11-28'
+                    created_at: '2026-11-27T18:30:00.000Z'
+                    updated_at: '2026-11-28T09:00:00.000Z'
+                nextCursor: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Postulaciones]
+      summary: Crear una postulación
+      description: Crea la postulación y registra el evento inicial en una transacción.
+      operationId: createApplication
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplicationCreate'
+            example:
+              empresa: Acme
+              puesto: Backend Developer
+              url: https://acme.example/jobs/1
+              modalidad: remoto
+              salario_min: 40000
+              salario_max: 60000
+              fuente: LinkedIn
+              estado: aplicado
+              aplicado_en: '2026-11-28'
+      responses:
+        '201':
+          description: Postulación creada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /applications/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+    get:
+      tags: [Postulaciones]
+      summary: Detalle de una postulación
+      description: Devuelve la postulación y su historial de estados.
+      operationId: getApplication
+      responses:
+        '200':
+          description: Postulación con historial.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationDetail'
+              example:
+                application:
+                  id: 11111111-1111-4111-8111-111111111111
+                  empresa: Acme
+                  puesto: Backend Developer
+                  url: https://acme.example/jobs/1
+                  modalidad: remoto
+                  ubicacion: CDMX
+                  salario_min: 40000
+                  salario_max: 60000
+                  moneda: MXN
+                  estado: entrevista
+                  fuente: LinkedIn
+                  notas: Envié CV y carta.
+                  aplicado_en: '2026-11-28'
+                  created_at: '2026-11-27T18:30:00.000Z'
+                  updated_at: '2026-12-02T16:00:00.000Z'
+                events:
+                  - id: 33333333-3333-4333-8333-333333333333
+                    application_id: 11111111-1111-4111-8111-111111111111
+                    estado_anterior: null
+                    estado_nuevo: aplicado
+                    nota: null
+                    created_at: '2026-11-27T18:30:00.000Z'
+                  - id: 44444444-4444-4444-8444-444444444444
+                    application_id: 11111111-1111-4111-8111-111111111111
+                    estado_anterior: aplicado
+                    estado_nuevo: entrevista
+                    nota: Agendada con el equipo.
+                    created_at: '2026-12-02T16:00:00.000Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Postulaciones]
+      summary: Actualizar una postulación
+      description: |
+        Actualiza campos editables. `estado` no se puede cambiar por aquí: usa
+        `PATCH /applications/{id}/estado` para que quede registrado el evento.
+      operationId: updateApplication
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplicationUpdate'
+            example:
+              salario_max: 65000
+              notas: Negociando el rango.
+      responses:
+        '200':
+          description: Postulación actualizada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Postulaciones]
+      summary: Eliminar una postulación
+      description: Elimina la postulación y, en cascada, sus contactos, entrevistas y eventos.
+      operationId: deleteApplication
+      responses:
+        '204':
+          description: Postulación eliminada.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /applications/{id}/estado:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+    patch:
+      tags: [Postulaciones]
+      summary: Cambiar el estado
+      description: |
+        Cambia el estado y registra el evento dentro de la misma transacción. Si
+        el estado es el mismo, responde sin crear evento (`event: null`).
+      operationId: changeApplicationStatus
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StatusUpdate'
+            example:
+              estado: oferta
+              nota: Oferta recibida por correo.
+      responses:
+        '200':
+          description: Estado actualizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusChangeResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /applications/{id}/contacts:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+    get:
+      tags: [Contactos]
+      summary: Listar contactos
+      operationId: listContacts
+      responses:
+        '200':
+          description: Contactos de la postulación, del más antiguo al más nuevo.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Contactos]
+      summary: Crear un contacto
+      operationId: createContact
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContactCreate'
+            example:
+              nombre: Ana López
+              rol: Reclutadora
+              email: ana@acme.example
+              linkedin: https://www.linkedin.com/in/ana-lopez
+              notas: Contacto principal del proceso.
+      responses:
+        '201':
+          description: Contacto creado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /applications/{id}/contacts/{contactId}:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+      - $ref: '#/components/parameters/ContactId'
+    patch:
+      tags: [Contactos]
+      summary: Actualizar un contacto
+      operationId: updateContact
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContactUpdate'
+            example:
+              rol: Hiring Manager
+      responses:
+        '200':
+          description: Contacto actualizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ContactResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Contactos]
+      summary: Eliminar un contacto
+      operationId: deleteContact
+      responses:
+        '204':
+          description: Contacto eliminado.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /applications/{id}/interviews:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+    get:
+      tags: [Entrevistas]
+      summary: Listar entrevistas
+      operationId: listInterviews
+      responses:
+        '200':
+          description: Entrevistas ordenadas por fecha.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InterviewList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Entrevistas]
+      summary: Agendar una entrevista
+      operationId: createInterview
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InterviewCreate'
+            example:
+              etapa: Técnica
+              fecha: '2026-12-05T15:00:00-06:00'
+              modalidad: videollamada
+              entrevistador: Ana López
+              notas: Repasar System Design.
+      responses:
+        '201':
+          description: Entrevista creada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InterviewResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /applications/{id}/interviews/{interviewId}:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+      - $ref: '#/components/parameters/InterviewId'
+    patch:
+      tags: [Entrevistas]
+      summary: Actualizar una entrevista
+      operationId: updateInterview
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InterviewUpdate'
+            example:
+              resultado: paso
+              notas: Pasé a la siguiente etapa.
+      responses:
+        '200':
+          description: Entrevista actualizada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InterviewResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Entrevistas]
+      summary: Eliminar una entrevista
+      operationId: deleteInterview
+      responses:
+        '204':
+          description: Entrevista eliminada.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /stats:
+    get:
+      tags: [Estadísticas]
+      summary: Estadísticas privadas
+      description: |
+        Resumen por estado y modalidad, tasas de conversión, entrevistas,
+        contactos, serie de los últimos 6 meses y tiempo medio hasta aplicar.
+      operationId: getStats
+      responses:
+        '200':
+          description: Estadísticas del usuario autenticado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Stats'
+              example:
+                resumen:
+                  total: 12
+                  por_estado:
+                    guardada: 2
+                    aplicado: 5
+                    entrevista: 2
+                    prueba: 1
+                    oferta: 1
+                    rechazo: 1
+                    descartada: 0
+                  por_modalidad:
+                    remoto: 7
+                    hibrido: 3
+                    presencial: 1
+                    sin_especificar: 1
+                conversion:
+                  aplicadas: 10
+                  con_respuesta: 5
+                  con_entrevista: 2
+                  con_oferta: 1
+                  tasa_respuesta: 0.5
+                  tasa_entrevista: 0.2
+                  tasa_oferta: 0.1
+                entrevistas:
+                  total: 4
+                  proximas: 2
+                  pasadas: 2
+                  por_resultado:
+                    pendiente: 2
+                    paso: 1
+                    no_paso: 1
+                contactos:
+                  total: 5
+                por_mes:
+                  - mes: '2026-07'
+                    postulaciones: 1
+                    aplicadas: 1
+                  - mes: '2026-08'
+                    postulaciones: 2
+                    aplicadas: 1
+                  - mes: '2026-09'
+                    postulaciones: 1
+                    aplicadas: 1
+                  - mes: '2026-10'
+                    postulaciones: 3
+                    aplicadas: 2
+                  - mes: '2026-11'
+                    postulaciones: 4
+                    aplicadas: 4
+                  - mes: '2026-12'
+                    postulaciones: 1
+                    aplicadas: 1
+                tiempos:
+                  dias_hasta_aplicar: 1.5
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /public/stats:
+    get:
+      tags: [Estadísticas]
+      summary: Agregados públicos
+      description: |
+        Solo devuelve conteos globales, sin nombres, correos, IDs ni empresas
+        concretas. La respuesta se puede cachear 60 segundos.
+      operationId: getPublicStats
+      security: []
+      responses:
+        '200':
+          description: Agregados públicos.
+          headers:
+            Cache-Control:
+              description: Caché pública de 60 segundos con revalidación.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicStats'
+              example:
+                postulaciones: 12
+                entrevistas: 4
+                ofertas: 1
+                empresas: 6
+                actualizado_en: '2026-12-07T12:00:00.000Z'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT HS256 obtenido en `POST /auth/login`.
+  parameters:
+    ApplicationId:
+      name: id
+      in: path
+      required: true
+      description: UUID de la postulación.
+      schema:
+        type: string
+        format: uuid
+    ContactId:
+      name: contactId
+      in: path
+      required: true
+      description: UUID del contacto.
+      schema:
+        type: string
+        format: uuid
+    InterviewId:
+      name: interviewId
+      in: path
+      required: true
+      description: UUID de la entrevista.
+      schema:
+        type: string
+        format: uuid
+  responses:
+    BadRequest:
+      description: Datos de entrada inválidos.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Solicitud inválida
+    Unauthorized:
+      description: Falta el token o no es válido.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: No autorizado
+    NotFound:
+      description: El recurso no existe o no pertenece al usuario.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Recurso no encontrado
+    Conflict:
+      description: El recurso choca con una restricción existente.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: El correo ya está registrado
+    TooManyRequests:
+      description: Demasiados intentos desde la misma IP.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Demasiados intentos. Intenta de nuevo más tarde.
+  schemas:
+    Health:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [ok]
+    Ready:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [ready]
+    NotReady:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [not_ready]
+    Estado:
+      type: string
+      description: Estado del ciclo de vida de una postulación.
+      enum:
+        - guardada
+        - aplicado
+        - entrevista
+        - prueba
+        - oferta
+        - rechazo
+        - descartada
+    Modalidad:
+      type: string
+      description: Modalidad del puesto.
+      enum:
+        - remoto
+        - hibrido
+        - presencial
+    ModalidadEntrevista:
+      type: string
+      enum:
+        - presencial
+        - videollamada
+        - telefonica
+        - otra
+    ResultadoEntrevista:
+      type: string
+      enum:
+        - pendiente
+        - paso
+        - no_paso
+    User:
+      type: object
+      required: [id, email, nombre, created_at]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        nombre:
+          type: string
+          maxLength: 120
+        created_at:
+          type: string
+          format: date-time
+    RegisterRequest:
+      type: object
+      required: [email, password, nombre]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 8
+          maxLength: 72
+          description: Al menos 8 caracteres y como máximo 72 bytes en UTF-8.
+        nombre:
+          type: string
+          minLength: 1
+          maxLength: 120
+    LoginRequest:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        password:
+          type: string
+          minLength: 1
+          maxLength: 72
+    AuthResponse:
+      type: object
+      required: [token, user]
+      additionalProperties: false
+      properties:
+        token:
+          type: string
+          description: JWT HS256 válido durante 7 días.
+        user:
+          $ref: '#/components/schemas/User'
+    UserResponse:
+      type: object
+      required: [user]
+      additionalProperties: false
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+    Application:
+      type: object
+      required:
+        - id
+        - empresa
+        - puesto
+        - url
+        - modalidad
+        - ubicacion
+        - salario_min
+        - salario_max
+        - moneda
+        - estado
+        - fuente
+        - notas
+        - aplicado_en
+        - created_at
+        - updated_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        empresa:
+          type: string
+          maxLength: 200
+        puesto:
+          type: string
+          maxLength: 200
+        url:
+          type: [string, 'null']
+          format: uri
+          maxLength: 2048
+        modalidad:
+          oneOf:
+            - $ref: '#/components/schemas/Modalidad'
+            - type: 'null'
+        ubicacion:
+          type: [string, 'null']
+          maxLength: 200
+        salario_min:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 1000000000
+        salario_max:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 1000000000
+        moneda:
+          type: string
+          pattern: '^[A-Z]{3}$'
+        estado:
+          $ref: '#/components/schemas/Estado'
+        fuente:
+          type: [string, 'null']
+          maxLength: 100
+        notas:
+          type: [string, 'null']
+          maxLength: 5000
+        aplicado_en:
+          type: [string, 'null']
+          format: date
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ApplicationCreate:
+      type: object
+      required: [empresa, puesto]
+      additionalProperties: false
+      properties:
+        empresa:
+          type: string
+          minLength: 1
+          maxLength: 200
+        puesto:
+          type: string
+          minLength: 1
+          maxLength: 200
+        url:
+          type: [string, 'null']
+          format: uri
+          maxLength: 2048
+        modalidad:
+          oneOf:
+            - $ref: '#/components/schemas/Modalidad'
+            - type: 'null'
+        ubicacion:
+          type: [string, 'null']
+          maxLength: 200
+        salario_min:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 1000000000
+        salario_max:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 1000000000
+        moneda:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          default: MXN
+        fuente:
+          type: [string, 'null']
+          maxLength: 100
+        notas:
+          type: [string, 'null']
+          maxLength: 5000
+        aplicado_en:
+          type: [string, 'null']
+          format: date
+        estado:
+          $ref: '#/components/schemas/Estado'
+          description: Por defecto `guardada`.
+    ApplicationUpdate:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        empresa:
+          type: string
+          minLength: 1
+          maxLength: 200
+        puesto:
+          type: string
+          minLength: 1
+          maxLength: 200
+        url:
+          type: [string, 'null']
+          format: uri
+          maxLength: 2048
+        modalidad:
+          oneOf:
+            - $ref: '#/components/schemas/Modalidad'
+            - type: 'null'
+        ubicacion:
+          type: [string, 'null']
+          maxLength: 200
+        salario_min:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 1000000000
+        salario_max:
+          type: [integer, 'null']
+          minimum: 0
+          maximum: 1000000000
+        moneda:
+          type: string
+          pattern: '^[A-Z]{3}$'
+        fuente:
+          type: [string, 'null']
+          maxLength: 100
+        notas:
+          type: [string, 'null']
+          maxLength: 5000
+        aplicado_en:
+          type: [string, 'null']
+          format: date
+    ApplicationEvent:
+      type: object
+      required:
+        - id
+        - application_id
+        - estado_anterior
+        - estado_nuevo
+        - nota
+        - created_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        application_id:
+          type: string
+          format: uuid
+        estado_anterior:
+          oneOf:
+            - $ref: '#/components/schemas/Estado'
+            - type: 'null'
+        estado_nuevo:
+          $ref: '#/components/schemas/Estado'
+        nota:
+          type: [string, 'null']
+          maxLength: 2000
+        created_at:
+          type: string
+          format: date-time
+    ApplicationResponse:
+      type: object
+      required: [application]
+      additionalProperties: false
+      properties:
+        application:
+          $ref: '#/components/schemas/Application'
+    ApplicationList:
+      type: object
+      required: [applications, nextCursor]
+      additionalProperties: false
+      properties:
+        applications:
+          type: array
+          items:
+            $ref: '#/components/schemas/Application'
+        nextCursor:
+          type: [string, 'null']
+          description: Cursor para la siguiente página, o `null` si no hay más.
+    ApplicationDetail:
+      type: object
+      required: [application, events]
+      additionalProperties: false
+      properties:
+        application:
+          $ref: '#/components/schemas/Application'
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApplicationEvent'
+    StatusUpdate:
+      type: object
+      required: [estado]
+      additionalProperties: false
+      properties:
+        estado:
+          $ref: '#/components/schemas/Estado'
+        nota:
+          type: string
+          maxLength: 2000
+    StatusChangeResponse:
+      type: object
+      required: [application, event]
+      additionalProperties: false
+      properties:
+        application:
+          $ref: '#/components/schemas/Application'
+        event:
+          oneOf:
+            - $ref: '#/components/schemas/ApplicationEvent'
+            - type: 'null'
+          description: '`null` si el estado no cambió.'
+    Contact:
+      type: object
+      required:
+        - id
+        - application_id
+        - nombre
+        - rol
+        - email
+        - linkedin
+        - notas
+        - created_at
+        - updated_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        application_id:
+          type: string
+          format: uuid
+        nombre:
+          type: string
+          maxLength: 120
+        rol:
+          type: [string, 'null']
+          maxLength: 80
+        email:
+          type: [string, 'null']
+          format: email
+          maxLength: 254
+        linkedin:
+          type: [string, 'null']
+          format: uri
+          maxLength: 2048
+        notas:
+          type: [string, 'null']
+          maxLength: 2000
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ContactCreate:
+      type: object
+      required: [nombre]
+      additionalProperties: false
+      properties:
+        nombre:
+          type: string
+          minLength: 1
+          maxLength: 120
+        rol:
+          type: [string, 'null']
+          maxLength: 80
+        email:
+          type: [string, 'null']
+          format: email
+          maxLength: 254
+        linkedin:
+          type: [string, 'null']
+          format: uri
+          maxLength: 2048
+        notas:
+          type: [string, 'null']
+          maxLength: 2000
+    ContactUpdate:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        nombre:
+          type: string
+          minLength: 1
+          maxLength: 120
+        rol:
+          type: [string, 'null']
+          maxLength: 80
+        email:
+          type: [string, 'null']
+          format: email
+          maxLength: 254
+        linkedin:
+          type: [string, 'null']
+          format: uri
+          maxLength: 2048
+        notas:
+          type: [string, 'null']
+          maxLength: 2000
+    ContactResponse:
+      type: object
+      required: [contact]
+      additionalProperties: false
+      properties:
+        contact:
+          $ref: '#/components/schemas/Contact'
+    ContactList:
+      type: object
+      required: [contacts]
+      additionalProperties: false
+      properties:
+        contacts:
+          type: array
+          items:
+            $ref: '#/components/schemas/Contact'
+    Interview:
+      type: object
+      required:
+        - id
+        - application_id
+        - etapa
+        - fecha
+        - modalidad
+        - entrevistador
+        - notas
+        - resultado
+        - created_at
+        - updated_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        application_id:
+          type: string
+          format: uuid
+        etapa:
+          type: string
+          maxLength: 80
+        fecha:
+          type: string
+          format: date-time
+          description: ISO 8601 con offset de zona horaria.
+        modalidad:
+          oneOf:
+            - $ref: '#/components/schemas/ModalidadEntrevista'
+            - type: 'null'
+        entrevistador:
+          type: [string, 'null']
+          maxLength: 120
+        notas:
+          type: [string, 'null']
+          maxLength: 2000
+        resultado:
+          $ref: '#/components/schemas/ResultadoEntrevista'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    InterviewCreate:
+      type: object
+      required: [etapa, fecha]
+      additionalProperties: false
+      properties:
+        etapa:
+          type: string
+          minLength: 1
+          maxLength: 80
+        fecha:
+          type: string
+          format: date-time
+          description: ISO 8601 con offset de zona horaria.
+        modalidad:
+          oneOf:
+            - $ref: '#/components/schemas/ModalidadEntrevista'
+            - type: 'null'
+        entrevistador:
+          type: [string, 'null']
+          maxLength: 120
+        notas:
+          type: [string, 'null']
+          maxLength: 2000
+        resultado:
+          $ref: '#/components/schemas/ResultadoEntrevista'
+          description: Por defecto `pendiente`.
+    InterviewUpdate:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        etapa:
+          type: string
+          minLength: 1
+          maxLength: 80
+        fecha:
+          type: string
+          format: date-time
+        modalidad:
+          oneOf:
+            - $ref: '#/components/schemas/ModalidadEntrevista'
+            - type: 'null'
+        entrevistador:
+          type: [string, 'null']
+          maxLength: 120
+        notas:
+          type: [string, 'null']
+          maxLength: 2000
+        resultado:
+          $ref: '#/components/schemas/ResultadoEntrevista'
+    InterviewResponse:
+      type: object
+      required: [interview]
+      additionalProperties: false
+      properties:
+        interview:
+          $ref: '#/components/schemas/Interview'
+    InterviewList:
+      type: object
+      required: [interviews]
+      additionalProperties: false
+      properties:
+        interviews:
+          type: array
+          items:
+            $ref: '#/components/schemas/Interview'
+    EstadoCounts:
+      type: object
+      required:
+        - guardada
+        - aplicado
+        - entrevista
+        - prueba
+        - oferta
+        - rechazo
+        - descartada
+      additionalProperties: false
+      properties:
+        guardada:
+          type: integer
+          minimum: 0
+        aplicado:
+          type: integer
+          minimum: 0
+        entrevista:
+          type: integer
+          minimum: 0
+        prueba:
+          type: integer
+          minimum: 0
+        oferta:
+          type: integer
+          minimum: 0
+        rechazo:
+          type: integer
+          minimum: 0
+        descartada:
+          type: integer
+          minimum: 0
+    ModalidadCounts:
+      type: object
+      required: [remoto, hibrido, presencial, sin_especificar]
+      additionalProperties: false
+      properties:
+        remoto:
+          type: integer
+          minimum: 0
+        hibrido:
+          type: integer
+          minimum: 0
+        presencial:
+          type: integer
+          minimum: 0
+        sin_especificar:
+          type: integer
+          minimum: 0
+    ResultadoCounts:
+      type: object
+      required: [pendiente, paso, no_paso]
+      additionalProperties: false
+      properties:
+        pendiente:
+          type: integer
+          minimum: 0
+        paso:
+          type: integer
+          minimum: 0
+        no_paso:
+          type: integer
+          minimum: 0
+    MonthRow:
+      type: object
+      required: [mes, postulaciones, aplicadas]
+      additionalProperties: false
+      properties:
+        mes:
+          type: string
+          pattern: '^\d{4}-\d{2}$'
+        postulaciones:
+          type: integer
+          minimum: 0
+        aplicadas:
+          type: integer
+          minimum: 0
+    Stats:
+      type: object
+      required: [resumen, conversion, entrevistas, contactos, por_mes, tiempos]
+      additionalProperties: false
+      properties:
+        resumen:
+          type: object
+          required: [total, por_estado, por_modalidad]
+          additionalProperties: false
+          properties:
+            total:
+              type: integer
+              minimum: 0
+            por_estado:
+              $ref: '#/components/schemas/EstadoCounts'
+            por_modalidad:
+              $ref: '#/components/schemas/ModalidadCounts'
+        conversion:
+          type: object
+          required:
+            - aplicadas
+            - con_respuesta
+            - con_entrevista
+            - con_oferta
+            - tasa_respuesta
+            - tasa_entrevista
+            - tasa_oferta
+          additionalProperties: false
+          properties:
+            aplicadas:
+              type: integer
+              minimum: 0
+            con_respuesta:
+              type: integer
+              minimum: 0
+            con_entrevista:
+              type: integer
+              minimum: 0
+            con_oferta:
+              type: integer
+              minimum: 0
+            tasa_respuesta:
+              type: number
+              minimum: 0
+              maximum: 1
+            tasa_entrevista:
+              type: number
+              minimum: 0
+              maximum: 1
+            tasa_oferta:
+              type: number
+              minimum: 0
+              maximum: 1
+        entrevistas:
+          type: object
+          required: [total, proximas, pasadas, por_resultado]
+          additionalProperties: false
+          properties:
+            total:
+              type: integer
+              minimum: 0
+            proximas:
+              type: integer
+              minimum: 0
+            pasadas:
+              type: integer
+              minimum: 0
+            por_resultado:
+              $ref: '#/components/schemas/ResultadoCounts'
+        contactos:
+          type: object
+          required: [total]
+          additionalProperties: false
+          properties:
+            total:
+              type: integer
+              minimum: 0
+        por_mes:
+          type: array
+          items:
+            $ref: '#/components/schemas/MonthRow'
+        tiempos:
+          type: object
+          required: [dias_hasta_aplicar]
+          additionalProperties: false
+          properties:
+            dias_hasta_aplicar:
+              type: number
+              minimum: 0
+    PublicStats:
+      type: object
+      required: [postulaciones, entrevistas, ofertas, empresas, actualizado_en]
+      additionalProperties: false
+      properties:
+        postulaciones:
+          type: integer
+          minimum: 0
+        entrevistas:
+          type: integer
+          minimum: 0
+        ofertas:
+          type: integer
+          minimum: 0
+        empresas:
+          type: integer
+          minimum: 0
+        actualizado_en:
+          type: string
+          format: date-time
+    Error:
+      type: object
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+        details:
+          description: Detalle opcional, por ejemplo los errores de validación de Zod.
