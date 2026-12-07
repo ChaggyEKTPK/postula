@@ -1,5 +1,6 @@
 import { Pool, types } from 'pg';
 import { env } from '../config/env.js';
+import { logger } from '../lib/logger.js';
 
 /**
  * PostgreSQL devuelve las columnas `date` como objetos `Date` a medianoche,
@@ -31,5 +32,5 @@ export const pool = new Pool({
  * pool descarta esa conexión.
  */
 pool.on('error', (error) => {
-  console.error('Error inesperado en el pool de PostgreSQL:', error);
+  logger.error({ err: error }, 'Error inesperado en el pool de PostgreSQL');
 });

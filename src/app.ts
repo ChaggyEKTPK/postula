@@ -1,9 +1,14 @@
+import { randomUUID } from 'node:crypto';
+import cors, { type CorsOptions } from 'cors';
 import express, { type RequestHandler } from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
+import { pinoHttp } from 'pino-http';
 import swaggerUi from 'swagger-ui-express';
+import { env } from './config/env.js';
 import { pool } from './db/pool.js';
 import { openapiDocument } from './docs/spec.js';
+import { logger } from './lib/logger.js';
 import { errorHandler } from './middleware/error.js';
 import { applicationsRouter } from './modules/applications/routes.js';
 import { authRouter, meRouter } from './modules/auth/routes.js';
@@ -24,6 +29,101 @@ app.set('trust proxy', 1);
 
 // Oculta la cabecera "X-Powered-By: Express" para no revelar el stack.
 app.disable('x-powered-by');
+
+/**
+ * Orígenes permitidos por CORS.
+ *
+ * En desarrollo y tests se permite Astro en `http://localhost:4321`. En
+ * producción `CORS_ORIGINS` debe definirse en Render; si queda vacío, solo se
+ * aceptan peticiones sin `Origin` (curl, health checks) o del mismo origen.
+ */
+const allowedOrigins =
+  env.CORS_ORIGINS.length > 0
+    ? env.CORS_ORIGINS
+    : env.NODE_ENV === 'production'
+      ? []
+      : ['http://localhost:4321'];
+
+const corsOptions: CorsOptions = {
+  origin(origin, callback) {
+    // Sin `Origin` no hay navegador que bloquear: curl, health checks y
+    // llamadas servidor a servidor deben seguir funcionando.
+    if (!origin || allowedOrigins.includes(origin)) {
+      callback(null, true);
+      return;
+    }
+
+    callback(null, false);
+  },
+  methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+  // Permite al frontend leer el id de correlación de sus peticiones.
+  exposedHeaders: ['X-Request-Id'],
+  maxAge: 86_400,
+  // La autenticación viaja en `Authorization`, no en cookies.
+  credentials: false,
+};
+
+/** Formato aceptado para reutilizar un id de correlación del cliente. */
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+
+/**
+ * Logging HTTP estructurado.
+ *
+ * Cada petición recibe un `req.id` que se devuelve en `X-Request-Id`. Si el
+ * cliente manda uno válido se respeta; si no, se genera un UUID. Los chequeos
+ * de salud se excluyen para no llenar los logs de Render.
+ */
+const httpLogger = pinoHttp({
+  logger,
+  genReqId(req, res) {
+    const incoming = req.headers['x-request-id'];
+    const id =
+      typeof incoming === 'string' && REQUEST_ID_PATTERN.test(incoming)
+        ? incoming
+        : randomUUID();
+
+    res.setHeader('X-Request-Id', id);
+    return id;
+  },
+  autoLogging: {
+    ignore: (req) => {
+      const path = req.url?.split('?')[0];
+      return path === '/health' || path === '/ready' || path === '/health/ready';
+    },
+  },
+  // Los serializers por defecto vuelcan todas las cabeceras, incluida la CSP
+  // completa en cada respuesta. Aquí solo queda lo útil para diagnosticar.
+  serializers: {
+    req(req) {
+      return {
+        id: req.id,
+        method: req.method,
+        url: req.url,
+        remoteAddress: req.remoteAddress,
+      };
+    },
+    res(res) {
+      return { statusCode: res.statusCode };
+    },
+  },
+  customLogLevel(_req, res, error) {
+    if (error || res.statusCode >= 500) {
+      return 'error';
+    }
+
+    if (res.statusCode >= 400) {
+      return 'warn';
+    }
+
+    return 'info';
+  },
+});
+
+// El logger va primero para que toda petición tenga id y quede registrada,
+// incluso si falla en CORS o en la validación del cuerpo.
+app.use(httpLogger);
+app.use(cors(corsOptions));
 
 /**
  * Helmet agrega cabeceras de seguridad (CSP, nosniff, etc.).
@@ -77,6 +177,21 @@ const authLimiter = rateLimit({
 });
 
 /**
+ * Límite para los agregados públicos.
+ *
+ * 60 peticiones por IP por minuto es holgado para una visita normal y evita
+ * que un scraper golpee la base en cada request. La respuesta ya incluye
+ * `Cache-Control`, así que el navegador también colabora.
+ */
+const publicStatsLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 60,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Demasiadas solicitudes. Intenta de nuevo más tarde.' },
+});
+
+/**
  * Liveness: responde mientras el proceso esté vivo.
  *
  * No consulta la base de datos a propósito. Si la BD cae, el proceso sigue
@@ -97,7 +212,7 @@ const readiness: RequestHandler = async (_req, res) => {
     await pool.query('SELECT 1');
     res.json({ status: 'ready' });
   } catch (error) {
-    console.error('Base de datos no disponible:', error);
+    logger.error({ err: error }, 'Base de datos no disponible');
     res.status(503).json({ status: 'not_ready' });
   }
 };
@@ -118,7 +233,7 @@ app.use('/applications', applicationsRouter);
 
 // Estadísticas privadas y agregados públicos sin datos personales.
 app.use('/stats', statsRouter);
-app.use('/public/stats', publicStatsRouter);
+app.use('/public/stats', publicStatsLimiter, publicStatsRouter);
 
 // Documentación interactiva y especificación descargable. Son públicas y se
 // montan antes del 404 para que no las capture la ruta comodín.

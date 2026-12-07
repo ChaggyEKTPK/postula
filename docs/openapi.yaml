@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Postula API
-  version: 0.1.0
+  version: 1.0.0
   description: |
     API REST para registrar y dar seguimiento a postulaciones de empleo:
     empresas, puestos, estados, contactos, entrevistas y estadísticas.
@@ -9,6 +9,10 @@ info:
     Todas las rutas privadas requieren un JWT obtenido en `POST /auth/login`.
     El token se envía en la cabecera `Authorization: Bearer <token>` y expira a
     los 7 días.
+
+    Cada respuesta incluye `X-Request-Id`. Si el cliente envía uno válido
+    (letras, números, `.`, `_` o `-`, hasta 64 caracteres) se reutiliza; si no,
+    el servidor genera un UUID. Úsalo al reportar errores.
   contact:
     name: Diego Aguilar
     url: https://github.com/ChaggyEKTPK/postula
@@ -675,6 +679,8 @@ paths:
       description: |
         Solo devuelve conteos globales, sin nombres, correos, IDs ni empresas
         concretas. La respuesta se puede cachear 60 segundos.
+
+        Limitado a 60 peticiones por IP cada minuto.
       operationId: getPublicStats
       security: []
       responses:
@@ -695,6 +701,14 @@ paths:
                 ofertas: 1
                 empresas: 6
                 actualizado_en: '2026-12-07T12:00:00.000Z'
+        '429':
+          description: Se superaron las 60 peticiones por IP en un minuto.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Demasiadas solicitudes. Intenta de nuevo más tarde.
 components:
   securitySchemes:
     bearerAuth:

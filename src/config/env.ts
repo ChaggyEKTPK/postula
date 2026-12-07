@@ -43,6 +43,49 @@ const databaseUrlSchema = z
   }, 'DATABASE_URL no es una URL válida');
 
 /**
+ * Lista de orígenes permitidos por CORS.
+ *
+ * Se normaliza con `new URL(...).origin` para aceptar el valor tal cual lo
+ * escribe el navegador. Una ruta o una barra final se rechazan: un origen CORS
+ * es solo esquema + host + puerto, nunca una URL completa.
+ */
+const corsOriginsSchema = z
+  .string()
+  .default('')
+  .transform((value, ctx) => {
+    const origins: string[] = [];
+
+    for (const raw of value.split(',')) {
+      const candidate = raw.trim();
+
+      if (!candidate) {
+        continue;
+      }
+
+      try {
+        const parsed = new URL(candidate);
+
+        if (parsed.origin !== candidate) {
+          ctx.addIssue({
+            code: 'custom',
+            message: `CORS_ORIGINS debe contener orígenes sin ruta: ${candidate}`,
+          });
+          continue;
+        }
+
+        origins.push(parsed.origin);
+      } catch {
+        ctx.addIssue({
+          code: 'custom',
+          message: `Origen CORS inválido: ${candidate}`,
+        });
+      }
+    }
+
+    return [...new Set(origins)];
+  });
+
+/**
  * Esquema de variables de entorno.
  *
  * Se valida una sola vez al importar este módulo. Si algo falta o es inválido,
@@ -55,6 +98,10 @@ const envSchema = z
       .enum(['development', 'production', 'test'])
       .default('development'),
     PORT: z.coerce.number().int().positive().max(65535).default(3000),
+    LOG_LEVEL: z
+      .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
+      .default('info'),
+    CORS_ORIGINS: corsOriginsSchema,
     DATABASE_URL: databaseUrlSchema,
     JWT_SECRET: z
       .string()

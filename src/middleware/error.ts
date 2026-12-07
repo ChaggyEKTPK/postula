@@ -31,7 +31,7 @@ function isHttpClientError(error: unknown): error is HttpError {
  */
 export const errorHandler: ErrorRequestHandler = (
   error,
-  _req,
+  req,
   res,
   next,
 ) => {
@@ -55,6 +55,6 @@ export const errorHandler: ErrorRequestHandler = (
     return;
   }
 
-  console.error('Error no manejado:', error);
+  req.log.error({ err: error }, 'Error no manejado');
   res.status(500).json({ error: 'Error interno del servidor' });
 };

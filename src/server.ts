@@ -1,6 +1,7 @@
 import { app } from './app.js';
 import { env } from './config/env.js';
 import { pool } from './db/pool.js';
+import { logger } from './lib/logger.js';
 
 /**
  * Punto de entrada del proceso.
@@ -10,7 +11,7 @@ import { pool } from './db/pool.js';
  */
 
 const server = app.listen(env.PORT, '0.0.0.0', () => {
-  console.log(`Postula escuchando en http://localhost:${env.PORT}`);
+  logger.info({ port: env.PORT }, 'Postula escuchando');
 });
 
 let isShuttingDown = false;
@@ -29,11 +30,11 @@ async function shutdown(signal: string): Promise<void> {
   }
 
   isShuttingDown = true;
-  console.log(`Recibido ${signal}. Cerrando servidor...`);
+  logger.info({ signal }, 'Cerrando servidor');
 
   // Red de seguridad: si alguna conexión no se cierra, no colgamos el deploy.
   const forceExit = setTimeout(() => {
-    console.error('Cierre forzado: el servidor no respondió a tiempo.');
+    logger.error('Cierre forzado: el servidor no respondió a tiempo');
     process.exit(1);
   }, 10_000);
 
@@ -43,11 +44,11 @@ async function shutdown(signal: string): Promise<void> {
   server.close(async () => {
     try {
       await pool.end();
-      console.log('Conexiones a PostgreSQL cerradas.');
+      logger.info('Conexiones a PostgreSQL cerradas');
       clearTimeout(forceExit);
       process.exit(0);
     } catch (error) {
-      console.error('Error al cerrar el pool de PostgreSQL:', error);
+      logger.error({ err: error }, 'Error al cerrar el pool de PostgreSQL');
       clearTimeout(forceExit);
       process.exit(1);
     }
