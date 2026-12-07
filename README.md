@@ -6,7 +6,7 @@ API REST para registrar y dar seguimiento a postulaciones de empleo: empresas, p
 
 El objetivo es contar con una herramienta personal para organizar la búsqueda de trabajo y, al mismo tiempo, servir como proyecto de portafolio backend construido con TypeScript, Express y PostgreSQL.
 
-> **Última actualización:** 1 de diciembre de 2026.
+> **Última actualización:** 7 de diciembre de 2026.
 
 ---
 
@@ -22,7 +22,7 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - [Uso de la API](#uso-de-la-api)
 - [Scripts disponibles](#scripts-disponibles)
 - [Despliegue en producción](#despliegue-en-producción)
-- [Endpoints planificados](#endpoints-planificados)
+- [Endpoints implementados y planificados](#endpoints-implementados-y-planificados)
 - [Visión post-v1](#visión-post-v1)
 - [Seguridad](#seguridad)
 - [Solución de problemas](#solución-de-problemas)
@@ -60,12 +60,12 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **Paginación keyset** por `(created_at, id)` y filtros por estado, empresa, fechas y texto.
 - **Contactos y entrevistas** anidados a cada postulación, con ownership en dos niveles y validación de fechas ISO 8601.
 - **Estadísticas**: resumen por estado y modalidad, tasas de conversión, entrevistas, contactos, serie de 6 meses y tiempo medio hasta aplicar.
-- Tests de auth, postulaciones, contactos, entrevistas y estadísticas con Vitest y Supertest (85 tests).
+- **Documentación OpenAPI 3.1** en `docs/openapi.yaml`, Swagger UI en `/docs` y especificación descargable en `/openapi.json`.
+- Tests de auth, postulaciones, contactos, entrevistas, estadísticas y documentación con Vitest y Supertest (104 tests).
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
 ### Todavía no implementado
 
-- Documentación Swagger/OpenAPI.
 - Importación de vacantes por URL, búsqueda de vacantes y postulación asistida (fase post-v1).
 
 ---
@@ -84,7 +84,8 @@ Cliente HTTP (curl, navegador, frontend)
            src/app.ts
    (middlewares, /health, /ready,
     /auth, /me, /applications,
-    /stats, 404 y errores)
+    /stats, /docs, /openapi.json,
+    404 y errores)
                 │
         ┌───────┴──────────────────────────┐
         │                                  │
@@ -123,6 +124,7 @@ En local, PostgreSQL corre en un contenedor de Docker. En producción, la API de
 | jsonwebtoken | Firma y verificación de JWT (implementado) |
 | Helmet | Cabeceras HTTP de seguridad |
 | express-rate-limit | Límite de intentos en `/auth` |
+| swagger-ui-express + yaml | Swagger UI y carga del contrato OpenAPI |
 | tsx | Ejecución de TypeScript en desarrollo |
 | Vitest + Supertest | Tests unitarios y de integración |
 
@@ -611,6 +613,25 @@ curl http://localhost:3000/public/stats
 
 `/public/stats` solo expone `postulaciones`, `entrevistas`, `ofertas`, `empresas` y `actualizado_en`; nunca nombres, correos, IDs ni empresas concretas. Responde con `Cache-Control: public, max-age=60`.
 
+### Documentación de la API
+
+| Método | Ruta | Auth | Descripción |
+|---|---|---|---|
+| `GET` | `/docs` | No | Interfaz interactiva de Swagger UI. |
+| `GET` | `/openapi.json` | No | Contrato OpenAPI 3.1 en JSON. |
+
+```bash
+# Abrir Swagger UI en el navegador
+xdg-open http://localhost:3000/docs
+
+# O descargar el contrato
+curl http://localhost:3000/openapi.json
+```
+
+En producción se sirven en `https://postula-gnrq.onrender.com/docs` y `https://postula-gnrq.onrender.com/openapi.json`.
+
+`/docs` redirige a `/docs/` para que los assets relativos de Swagger UI resuelvan correctamente. Desde “Authorize” puedes pegar el JWT de `/auth/login` y probar los endpoints privados con “Try it out”. La especificación vive en [`docs/openapi.yaml`](docs/openapi.yaml) y su versión (`0.1.0`) se mantiene alineada con `package.json` hasta el tag `v1.0.0`.
+
 ### Códigos de estado
 
 | Código | Uso |
@@ -751,16 +772,8 @@ DATABASE_URL="postgresql://...@ep-xxx.../neondb?sslmode=require" \
 | `DELETE` | `/applications/:id/interviews/:interviewId` | Eliminar una entrevista. |
 | `GET` | `/stats` | Estadísticas privadas del usuario. |
 | `GET` | `/public/stats` | Agregados públicos sin datos personales. |
-
-### Planificados
-
-Todavía no están implementados; se documentan para dejar claro el alcance previsto.
-
-### Documentación
-
-| Método | Ruta | Descripción |
-|---|---|---|
-| `GET` | `/docs` | Documentación interactiva con Swagger. |
+| `GET` | `/docs` | Documentación interactiva con Swagger UI. |
+| `GET` | `/openapi.json` | Contrato OpenAPI 3.1 en JSON. |
 
 ### Importación y búsqueda de vacantes (post-v1, no implementado)
 
@@ -824,6 +837,7 @@ La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará d
 - PostgreSQL local se publica solo en `127.0.0.1`, no en toda la red.
 - La conexión a Neon en producción usa TLS (`sslmode=require`).
 - `/auth` limita a 20 intentos por IP cada 15 minutos y la API aplica cabeceras de Helmet.
+- La documentación (`/docs`, `/openapi.json`) es pública. La CSP se relaja solo en `/docs` para permitir los estilos y el script de arranque de Swagger UI; el resto de la API conserva la política estricta.
 - La importación por URL deberá validar esquema y host, bloquear direcciones internas/privadas, aplicar timeouts y limitar el tamaño de respuesta para reducir riesgos de SSRF.
 - La postulación asistida no almacenará credenciales de portales ni enviará solicitudes automáticamente.
 
@@ -911,7 +925,7 @@ La suite de integración necesita PostgreSQL. Levanta el contenedor (`docker com
 | Semana 2 | Completada | Pool, auth HTTP, migraciones, CI y CRUD de postulaciones con historial y tests. |
 | Semana 3 | Completada | Contactos y entrevistas con ownership en dos niveles, validación de fechas y tests. |
 | Semana 4 | Completada | Estadísticas privadas, agregados públicos con caché y tests. |
-| Semana 5 | Pendiente | Swagger, README final, video y tag `v1.0.0`. |
+| Semana 5 | En curso | Swagger/OpenAPI completado; faltan seed demo, CORS/logging, README final, video y tag `v1.0.0`. |
 | Semana 6 | Pendiente | Sitio web con Astro. |
 | Semana 7 | Pendiente | Refactor y mejoras de TypeScript. |
 | Semana 8 | Pendiente | Uso real, retroalimentación y ajustes. |
