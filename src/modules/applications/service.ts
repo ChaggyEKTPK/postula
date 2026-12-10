@@ -1,7 +1,13 @@
-import { z } from 'zod';
 import { pool } from '../../db/pool.js';
+import { withTransaction } from '../../db/transaction.js';
 import { BadRequestError, NotFoundError } from '../../lib/errors.js';
+import { ensureApplicationOwned } from '../../lib/ownership.js';
+import { decodeCursor, encodeCursor } from '../../lib/pagination.js';
+import type { PaginationQuery } from '../../lib/pagination.js';
+import { rethrowCheckViolation } from '../../lib/pg-errors.js';
+import { buildUpdateSet } from '../../lib/sql.js';
 import type {
+  ApplicationEstado,
   CreateApplicationInput,
   ListApplicationsQuery,
   UpdateApplicationInput,
@@ -21,14 +27,20 @@ const COLUMNS = `id, empresa, puesto, url, modalidad, ubicacion,
   salario_min, salario_max, moneda, estado, fuente, notas,
   aplicado_en, created_at, updated_at`;
 
-export type ApplicationEstado =
-  | 'guardada'
-  | 'aplicado'
-  | 'entrevista'
-  | 'prueba'
-  | 'oferta'
-  | 'rechazo'
-  | 'descartada';
+/** Columnas editables por `PATCH /applications/:id` (allowlist del SQL). */
+const UPDATE_COLUMNS = [
+  'empresa',
+  'puesto',
+  'url',
+  'modalidad',
+  'ubicacion',
+  'salario_min',
+  'salario_max',
+  'moneda',
+  'fuente',
+  'notas',
+  'aplicado_en',
+] as const;
 
 export type Application = {
   id: string;
@@ -62,29 +74,19 @@ export type ListApplicationsResult = {
   nextCursor: string | null;
 };
 
-/**
- * Ejecuta una función dentro de una transacción y garantiza `release()`.
- *
- * Se usa para operaciones que deben ser atómicas: crear la postulación junto a
- * su evento inicial y cambiar el estado junto al evento del cambio.
- */
-async function withTransaction<T>(
-  fn: (client: import('pg').PoolClient) => Promise<T>,
-): Promise<T> {
-  const client = await pool.connect();
+export type ListApplicationEventsResult = {
+  events: ApplicationEvent[];
+  nextCursor: string | null;
+};
 
-  try {
-    await client.query('BEGIN');
-    const result = await fn(client);
-    await client.query('COMMIT');
-    return result;
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => undefined);
-    throw error;
-  } finally {
-    client.release();
-  }
-}
+/**
+ * Tope de eventos que viajan en el detalle.
+ *
+ * El historial completo se consulta en `GET /applications/:id/events`, que sí
+ * está paginado. Así el detalle no crece sin límite si alguien cambia el estado
+ * muchas veces.
+ */
+const DETAIL_EVENTS_LIMIT = 100;
 
 /** `%` y `_` son comodines de ILIKE; si el usuario los escribe, son literales. */
 function escapeLike(value: string): string {
@@ -96,66 +98,14 @@ type CursorPayload = {
   id: string;
 };
 
-function encodeCursor(application: Application): string {
-  const createdAt =
-    application.created_at instanceof Date
-      ? application.created_at.toISOString()
-      : String(application.created_at);
-
-  return Buffer.from(
-    JSON.stringify({ c: createdAt, i: application.id }),
-  ).toString('base64url');
+function encodeApplicationCursor(application: Application): string {
+  return encodeCursor(application.created_at, application.id);
 }
 
-function decodeCursor(raw: string): CursorPayload {
-  try {
-    const parsed: unknown = JSON.parse(
-      Buffer.from(raw, 'base64url').toString('utf8'),
-    );
+function decodeApplicationCursor(raw: string): CursorPayload {
+  const { value, id } = decodeCursor(raw);
 
-    if (typeof parsed !== 'object' || parsed === null) {
-      throw new Error('cursor');
-    }
-
-    const { c, i } = parsed as Record<string, unknown>;
-
-    if (typeof c !== 'string' || !z.iso.datetime().safeParse(c).success) {
-      throw new Error('cursor');
-    }
-
-    if (typeof i !== 'string' || !z.uuid().safeParse(i).success) {
-      throw new Error('cursor');
-    }
-
-    return { created_at: c, id: i };
-  } catch {
-    throw new BadRequestError('El cursor no es válido');
-  }
-}
-
-type PgError = { code: string };
-
-function isPgError(error: unknown): error is PgError {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    typeof error.code === 'string'
-  );
-}
-
-/**
- * Traduce violaciones de `CHECK` a 400.
- *
- * Normalmente Zod ya las evita, pero un PATCH parcial puede combinar un salario
- * nuevo con el que ya estaba en la base y romper `min <= max`.
- */
-function mapDbError(error: unknown): never {
-  if (isPgError(error) && error.code === '23514') {
-    throw new BadRequestError('Datos inválidos para la postulación');
-  }
-
-  throw error;
+  return { created_at: value, id };
 }
 
 /**
@@ -215,7 +165,10 @@ export async function createApplication(
       return application;
     });
   } catch (error) {
-    mapDbError(error);
+    rethrowCheckViolation(
+      error,
+      'Datos inválidos para la postulación',
+    );
   }
 }
 
@@ -261,14 +214,16 @@ export async function listApplications(
   }
 
   if (query.cursor) {
-    const cursor = decodeCursor(query.cursor);
+    const cursor = decodeApplicationCursor(query.cursor);
 
     params.push(cursor.created_at);
     const createdAt = `$${params.length}`;
     params.push(cursor.id);
     const id = `$${params.length}`;
 
-    conditions.push(`(created_at, id) < (${createdAt}::timestamptz, ${id}::uuid)`);
+    conditions.push(
+      `(date_trunc('milliseconds', created_at), id) < (${createdAt}::timestamptz, ${id}::uuid)`,
+    );
   }
 
   // Se pide una fila de más para saber si hay página siguiente sin un COUNT.
@@ -279,7 +234,7 @@ export async function listApplications(
     `SELECT ${COLUMNS}
      FROM applications
      WHERE ${conditions.join(' AND ')}
-     ORDER BY created_at DESC, id DESC
+     ORDER BY date_trunc('milliseconds', created_at) DESC, id DESC
      LIMIT ${limit}`,
     params,
   );
@@ -292,7 +247,7 @@ export async function listApplications(
 
   return {
     applications,
-    nextCursor: hasMore && last ? encodeCursor(last) : null,
+    nextCursor: hasMore && last ? encodeApplicationCursor(last) : null,
   };
 }
 
@@ -314,13 +269,68 @@ export async function getApplicationById(
 
   const events = await pool.query<ApplicationEvent>(
     `SELECT id, application_id, estado_anterior, estado_nuevo, nota, created_at
-     FROM application_events
-     WHERE application_id = $1
+     FROM (
+       SELECT id, application_id, estado_anterior, estado_nuevo, nota, created_at
+       FROM application_events
+       WHERE application_id = $1
+       ORDER BY created_at DESC, id DESC
+       LIMIT ${DETAIL_EVENTS_LIMIT}
+     ) recientes
      ORDER BY created_at ASC, id ASC`,
     [id],
   );
 
   return { application, events: events.rows };
+}
+
+/**
+ * Historial paginado de una postulación.
+ *
+ * Primero se comprueba el ownership: si la postulación no existe o es de otro
+ * usuario, responde 404 aunque tampoco haya eventos que devolver.
+ */
+export async function listApplicationEvents(
+  userId: string,
+  applicationId: string,
+  query: PaginationQuery,
+): Promise<ListApplicationEventsResult> {
+  await ensureApplicationOwned(userId, applicationId);
+
+  const params: unknown[] = [applicationId];
+  let cursorCondition = '';
+
+  if (query.cursor) {
+    const cursor = decodeCursor(query.cursor, 'bigint');
+
+    params.push(cursor.value);
+    const createdAt = `$${params.length}`;
+    params.push(cursor.id);
+    const id = `$${params.length}`;
+
+    cursorCondition = `AND (date_trunc('milliseconds', created_at), id) > (${createdAt}::timestamptz, ${id}::bigint)`;
+  }
+
+  params.push(query.limit + 1);
+  const limit = `$${params.length}`;
+
+  const result = await pool.query<ApplicationEvent>(
+    `SELECT id, application_id, estado_anterior, estado_nuevo, nota, created_at
+     FROM application_events
+     WHERE application_id = $1 ${cursorCondition}
+     ORDER BY date_trunc('milliseconds', created_at) ASC, id ASC
+     LIMIT ${limit}`,
+    params,
+  );
+
+  const hasMore = result.rows.length > query.limit;
+  const events = hasMore ? result.rows.slice(0, query.limit) : result.rows;
+  const last = events.at(-1);
+
+  return {
+    events,
+    nextCursor:
+      hasMore && last ? encodeCursor(last.created_at, last.id) : null,
+  };
 }
 
 /**
@@ -334,26 +344,24 @@ export async function updateApplication(
   id: string,
   input: UpdateApplicationInput,
 ): Promise<Application> {
-  const fields: string[] = [];
   const params: unknown[] = [id, userId];
 
-  for (const [key, value] of Object.entries(input)) {
-    if (value === undefined) {
-      continue;
-    }
+  const { assignments, values } = buildUpdateSet(
+    input,
+    UPDATE_COLUMNS,
+    params.length + 1,
+  );
 
-    params.push(value);
-    fields.push(`${key} = $${params.length}`);
-  }
+  params.push(...values);
 
-  if (fields.length === 0) {
+  if (assignments.length === 0) {
     throw new BadRequestError('Envía al menos un campo para actualizar');
   }
 
   try {
     const result = await pool.query<Application>(
       `UPDATE applications
-       SET ${fields.join(', ')}
+       SET ${assignments.join(', ')}
        WHERE id = $1 AND user_id = $2
        RETURNING ${COLUMNS}`,
       params,
@@ -367,7 +375,10 @@ export async function updateApplication(
 
     return application;
   } catch (error) {
-    mapDbError(error);
+    rethrowCheckViolation(
+      error,
+      'Datos inválidos para la postulación',
+    );
   }
 }
 

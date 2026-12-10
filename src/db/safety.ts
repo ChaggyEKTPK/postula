@@ -1,0 +1,51 @@
+import { env } from '../config/env.js';
+
+/**
+ * Guardas para scripts que escriben datos de desarrollo.
+ *
+ * El seed y la limpieza crean o borran usuarios reales. Si el `.env` apunta a
+ * Neon, ejecutarlos por error alteraría producción. Se exige una base local y
+ * un entorno distinto de `production`.
+ */
+
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+function assertLocalHost(action: string): void {
+  const { hostname } = new URL(env.DATABASE_URL);
+
+  if (!LOCAL_HOSTS.has(hostname)) {
+    throw new Error(
+      `${action} solo se permite contra una base local. Host actual: ${hostname}`,
+    );
+  }
+}
+
+export function assertLocalDatabase(action: string): void {
+  if (env.NODE_ENV === 'production') {
+    throw new Error(`${action} está bloqueado en producción.`);
+  }
+
+  assertLocalHost(action);
+}
+
+/**
+ * Guarda de la limpieza demo.
+ *
+ * A diferencia del seed, la limpieza tiene que poder ejecutarse contra la base
+ * de producción: allí viven las cuentas efímeras que hay que retirar. Para no
+ * convertir un `.env` de desarrollo apuntando a Neon en un borrado accidental,
+ * en producción se exige `ALLOW_DEMO_CLEANUP=1` de forma deliberada.
+ */
+export function assertDemoCleanupTarget(action: string): void {
+  if (env.NODE_ENV === 'production') {
+    if (env.ALLOW_DEMO_CLEANUP === '1') {
+      return;
+    }
+
+    throw new Error(
+      `${action} está bloqueada en producción. Define ALLOW_DEMO_CLEANUP=1 para habilitarla.`,
+    );
+  }
+
+  assertLocalHost(action);
+}

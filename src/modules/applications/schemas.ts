@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  fechaCalendarioSchema,
+  httpUrlSchema,
+} from '../../lib/validation.js';
 
 /**
  * Estados del ciclo de vida de una postulación.
@@ -22,46 +26,10 @@ export const MODALIDADES = ['remoto', 'hibrido', 'presencial'] as const;
 export const estadoSchema = z.enum(ESTADOS);
 export const modalidadSchema = z.enum(MODALIDADES);
 
-/**
- * Fecha en formato ISO `YYYY-MM-DD`.
- *
- * Además del formato se comprueba que la fecha exista de verdad: `Date.parse`
- * acepta cosas como `2026-02-31` y las desborda al mes siguiente.
- */
-const fechaSchema = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Formato esperado: YYYY-MM-DD')
-  .refine((value) => {
-    const date = new Date(`${value}T00:00:00.000Z`);
-    return (
-      !Number.isNaN(date.getTime()) &&
-      date.toISOString().slice(0, 10) === value
-    );
-  }, 'La fecha no existe');
+/** Unión derivada de la lista: una sola fuente de verdad para el tipo. */
+export type ApplicationEstado = (typeof ESTADOS)[number];
 
-/**
- * URL opcional.
- *
- * La cadena vacía se trata como “sin URL” para que un formulario que envía
- * `""` no falle. Solo se aceptan http/https.
- */
-const urlSchema = z.preprocess(
-  (value) =>
-    typeof value === 'string' && value.trim() === '' ? undefined : value,
-  z
-    .string()
-    .trim()
-    .max(2048, 'La URL es demasiado larga')
-    .refine((value) => {
-      try {
-        const url = new URL(value);
-        return url.protocol === 'http:' || url.protocol === 'https:';
-      } catch {
-        return false;
-      }
-    }, 'URL inválida')
-    .optional(),
-);
+const urlSchema = httpUrlSchema(2048);
 
 const salarioSchema = z
   .number()
@@ -103,7 +71,7 @@ const camposBase = {
   moneda: monedaSchema,
   fuente: z.string().trim().max(100).nullish(),
   notas: z.string().trim().max(5000).nullish(),
-  aplicado_en: fechaSchema.nullish(),
+  aplicado_en: fechaCalendarioSchema.nullish(),
 };
 
 /** Regla que la base también aplica: el rango debe tener sentido. */
@@ -173,8 +141,8 @@ export const applicationIdSchema = z.object({
 export const listApplicationsQuerySchema = z.object({
   estado: estadoSchema.optional(),
   empresa: z.string().trim().max(200).optional(),
-  desde: fechaSchema.optional(),
-  hasta: fechaSchema.optional(),
+  desde: fechaCalendarioSchema.optional(),
+  hasta: fechaCalendarioSchema.optional(),
   q: z.string().trim().max(200).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   cursor: z.string().max(500).optional(),

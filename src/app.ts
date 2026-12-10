@@ -99,12 +99,30 @@ const httpLogger = pinoHttp({
       return {
         id: req.id,
         method: req.method,
-        url: req.url,
+        // Sin query string: puede llevar correos, filtros o tokens que no
+        // queremos persistir en los logs de Render.
+        url: req.url?.split('?')[0],
         remoteAddress: req.remoteAddress,
       };
     },
     res(res) {
       return { statusCode: res.statusCode };
+    },
+    /**
+     * Los errores de `pg` incluyen `detail`, `hint`, `constraint` y otros
+     * campos con SQL, nombres de tablas y a veces valores de filas. Para
+     * diagnosticar basta con tipo, mensaje, código y stack.
+     */
+    err(error) {
+      if (!(error instanceof Error)) {
+        return error;
+      }
+
+      const { name, message, stack, code } = error as Error & {
+        code?: unknown;
+      };
+
+      return { type: name, message, stack, code };
     },
   },
   customLogLevel(_req, res, error) {

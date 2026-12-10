@@ -3,11 +3,14 @@ import {
   getAuthenticatedUserId,
   requireAuth,
 } from '../../middleware/auth.js';
+import { limitWrites } from '../../middleware/rate-limit.js';
 import {
   validateBody,
   validateParams,
   validateQuery,
 } from '../../middleware/validate.js';
+import { paginationQuerySchema } from '../../lib/pagination.js';
+import type { PaginationQuery } from '../../lib/pagination.js';
 import { contactsRouter } from '../contacts/routes.js';
 import { interviewsRouter } from '../interviews/routes.js';
 import {
@@ -26,6 +29,7 @@ import {
   createApplication,
   deleteApplication,
   getApplicationById,
+  listApplicationEvents,
   listApplications,
   updateApplication,
 } from './service.js';
@@ -39,6 +43,8 @@ import {
 export const applicationsRouter = Router();
 
 applicationsRouter.use(requireAuth);
+// Tras autenticar ya hay `req.user`, que es la clave del límite de escrituras.
+applicationsRouter.use(limitWrites);
 
 // Subrecursos anidados. Cada router valida el `:id` y el ownership.
 applicationsRouter.use('/:id/contacts', contactsRouter);
@@ -93,6 +99,21 @@ applicationsRouter.patch(
       getAuthenticatedUserId(req),
       getApplicationId(req),
       req.body as UpdateStatusInput,
+    );
+
+    res.json(result);
+  },
+);
+
+applicationsRouter.get(
+  '/:id/events',
+  validateParams(applicationIdSchema),
+  validateQuery(paginationQuerySchema),
+  async (req, res) => {
+    const result = await listApplicationEvents(
+      getAuthenticatedUserId(req),
+      getApplicationId(req),
+      res.locals.query as PaginationQuery,
     );
 
     res.json(result);

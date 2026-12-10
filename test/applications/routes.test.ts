@@ -2,6 +2,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { app } from '../../src/app.js';
 import { pool } from '../../src/db/pool.js';
+import { auth, crearUsuario } from '../helpers.js';
 
 /**
  * Tests de integración del CRUD de postulaciones.
@@ -14,26 +15,9 @@ const PREFIJO = 'test-apps-';
 const sufijo = Date.now();
 const emailA = `${PREFIJO}a-${sufijo}@example.com`;
 const emailB = `${PREFIJO}b-${sufijo}@example.com`;
-const password = 'Password123!';
 
 let tokenA = '';
 let tokenB = '';
-
-function auth(token: string): { Authorization: string } {
-  return { Authorization: `Bearer ${token}` };
-}
-
-async function crearUsuario(email: string): Promise<string> {
-  await request(app)
-    .post('/auth/register')
-    .send({ email, password, nombre: 'Test' });
-
-  const login = await request(app)
-    .post('/auth/login')
-    .send({ email, password });
-
-  return login.body.token as string;
-}
 
 beforeAll(async () => {
   tokenA = await crearUsuario(emailA);
@@ -316,6 +300,72 @@ describe('PATCH /applications/:id/estado', () => {
       .send({ estado: 'oferta' });
 
     expect(response.status).toBe(404);
+  });
+});
+
+describe('GET /applications/:id/events', () => {
+  it('pagina el historial y comprueba el ownership', async () => {
+    const creada = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .send({ empresa: 'Historial', puesto: 'Test' });
+
+    const id = creada.body.application.id as string;
+
+    for (const estado of ['aplicado', 'entrevista']) {
+      const cambio = await request(app)
+        .patch(`/applications/${id}/estado`)
+        .set(auth(tokenA))
+        .send({ estado });
+
+      expect(cambio.status).toBe(200);
+    }
+
+    const primera = await request(app)
+      .get(`/applications/${id}/events?limit=2`)
+      .set(auth(tokenA));
+
+    expect(primera.status).toBe(200);
+    expect(primera.body.events).toHaveLength(2);
+    expect(primera.body.nextCursor).toEqual(expect.any(String));
+
+    const segunda = await request(app)
+      .get(
+        `/applications/${id}/events?limit=2&cursor=${encodeURIComponent(primera.body.nextCursor)}`,
+      )
+      .set(auth(tokenA));
+
+    expect(segunda.status).toBe(200);
+    expect(segunda.body.events).toHaveLength(1);
+    expect(segunda.body.nextCursor).toBeNull();
+
+    const estados = [
+      ...primera.body.events,
+      ...segunda.body.events,
+    ].map((evento: { estado_nuevo: string }) => evento.estado_nuevo);
+
+    expect(estados.sort()).toEqual(['aplicado', 'entrevista', 'guardada']);
+
+    const ajena = await request(app)
+      .get(`/applications/${id}/events`)
+      .set(auth(tokenB));
+
+    expect(ajena.status).toBe(404);
+  });
+
+  it('responde 400 con un cursor inválido', async () => {
+    const creada = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .send({ empresa: 'Cursor', puesto: 'Test' });
+
+    const response = await request(app)
+      .get(
+        `/applications/${creada.body.application.id}/events?cursor=x`,
+      )
+      .set(auth(tokenA));
+
+    expect(response.status).toBe(400);
   });
 });
 

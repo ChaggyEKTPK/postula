@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Postula API
-  version: 1.0.0
+  version: 1.2.0
   description: |
     API REST para registrar y dar seguimiento a postulaciones de empleo:
     empresas, puestos, estados, contactos, entrevistas y estadísticas.
@@ -13,6 +13,11 @@ info:
     Cada respuesta incluye `X-Request-Id`. Si el cliente envía uno válido
     (letras, números, `.`, `_` o `-`, hasta 64 caracteres) se reutiliza; si no,
     el servidor genera un UUID. Úsalo al reportar errores.
+
+    Los listados de postulaciones, contactos, entrevistas y eventos usan
+    paginación keyset (`limit` y `cursor`). Las escrituras autenticadas tienen
+    un límite de 200 peticiones por usuario cada 15 minutos y pueden responder
+    `429`.
   contact:
     name: Diego Aguilar
     url: https://github.com/ChaggyEKTPK/postula
@@ -187,6 +192,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    delete:
+      tags: [Autenticación]
+      summary: Eliminar la cuenta actual
+      description: |
+        Elimina el usuario y, en cascada, sus postulaciones, contactos,
+        entrevistas e historial de estados. Es irreversible: el token deja de
+        ser útil aunque no haya expirado.
+      operationId: deleteMe
+      responses:
+        '204':
+          description: Cuenta eliminada. La respuesta no tiene cuerpo.
         '401':
           $ref: '#/components/responses/Unauthorized'
   /applications:
@@ -425,13 +443,47 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+  /applications/{id}/events:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+    get:
+      tags: [Postulaciones]
+      summary: Historial de estados
+      description: |
+        Historial completo de la postulación, paginado con keyset. El detalle
+        `GET /applications/{id}` incluye como máximo los 100 eventos más
+        recientes; usa esta ruta para recorrer todo el historial.
+      operationId: listApplicationEvents
+      parameters:
+        - $ref: '#/components/parameters/PaginationLimit'
+        - $ref: '#/components/parameters/PaginationCursor'
+      responses:
+        '200':
+          description: Página de eventos, del más antiguo al más reciente.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationEventList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /applications/{id}/contacts:
     parameters:
       - $ref: '#/components/parameters/ApplicationId'
     get:
       tags: [Contactos]
       summary: Listar contactos
+      description: |
+        Contactos de la postulación, del más antiguo al más nuevo. La
+        paginación es keyset: envía `nextCursor` en `cursor` para obtener la
+        página siguiente.
       operationId: listContacts
+      parameters:
+        - $ref: '#/components/parameters/PaginationLimit'
+        - $ref: '#/components/parameters/PaginationCursor'
       responses:
         '200':
           description: Contactos de la postulación, del más antiguo al más nuevo.
@@ -518,7 +570,13 @@ paths:
     get:
       tags: [Entrevistas]
       summary: Listar entrevistas
+      description: |
+        Entrevistas ordenadas por fecha, paginadas con keyset. Envía
+        `nextCursor` en `cursor` para obtener la página siguiente.
       operationId: listInterviews
+      parameters:
+        - $ref: '#/components/parameters/PaginationLimit'
+        - $ref: '#/components/parameters/PaginationCursor'
       responses:
         '200':
           description: Entrevistas ordenadas por fecha.
@@ -741,6 +799,22 @@ components:
       schema:
         type: string
         format: uuid
+    PaginationLimit:
+      name: limit
+      in: query
+      description: Tamaño de página (1 a 200).
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    PaginationCursor:
+      name: cursor
+      in: query
+      description: Cursor opaco devuelto en `nextCursor`.
+      schema:
+        type: string
+        maxLength: 500
   responses:
     BadRequest:
       description: Datos de entrada inválidos.
@@ -1077,7 +1151,8 @@ components:
       properties:
         id:
           type: string
-          format: uuid
+          pattern: '^[0-9]+$'
+          description: Identificador bigserial serializado como cadena.
         application_id:
           type: string
           format: uuid
@@ -1121,8 +1196,23 @@ components:
           $ref: '#/components/schemas/Application'
         events:
           type: array
+          description: |
+            Hasta los 100 eventos más recientes, en orden ascendente. Para el
+            historial completo usa `GET /applications/{id}/events`.
           items:
             $ref: '#/components/schemas/ApplicationEvent'
+    ApplicationEventList:
+      type: object
+      required: [events, nextCursor]
+      additionalProperties: false
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApplicationEvent'
+        nextCursor:
+          type: [string, 'null']
+          description: Cursor para la siguiente página, o `null` si no hay más.
     StatusUpdate:
       type: object
       required: [estado]
@@ -1243,13 +1333,16 @@ components:
           $ref: '#/components/schemas/Contact'
     ContactList:
       type: object
-      required: [contacts]
+      required: [contacts, nextCursor]
       additionalProperties: false
       properties:
         contacts:
           type: array
           items:
             $ref: '#/components/schemas/Contact'
+        nextCursor:
+          type: [string, 'null']
+          description: Cursor para la siguiente página, o `null` si no hay más.
     Interview:
       type: object
       required:
@@ -1355,13 +1448,16 @@ components:
           $ref: '#/components/schemas/Interview'
     InterviewList:
       type: object
-      required: [interviews]
+      required: [interviews, nextCursor]
       additionalProperties: false
       properties:
         interviews:
           type: array
           items:
             $ref: '#/components/schemas/Interview'
+        nextCursor:
+          type: [string, 'null']
+          description: Cursor para la siguiente página, o `null` si no hay más.
     EstadoCounts:
       type: object
       required:

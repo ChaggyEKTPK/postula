@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { emptyToUndefined, httpUrlSchema } from '../../lib/validation.js';
 
 /**
  * Esquemas de contactos.
@@ -7,11 +8,6 @@ import { z } from 'zod';
  * en el body: sale de la ruta y el servicio comprueba que la postulación
  * pertenezca al usuario autenticado.
  */
-
-/** La cadena vacía de un formulario se trata como “campo sin valor”. */
-function emptyToUndefined(value: unknown): unknown {
-  return typeof value === 'string' && value.trim() === '' ? undefined : value;
-}
 
 const nombreSchema = z
   .string()
@@ -39,22 +35,7 @@ const emailSchema = z.preprocess(
 );
 
 /** Solo se aceptan http/https; igual que la URL de una postulación. */
-const linkedinSchema = z.preprocess(
-  emptyToUndefined,
-  z
-    .string()
-    .trim()
-    .max(2048, 'La URL es demasiado larga')
-    .refine((value) => {
-      try {
-        const url = new URL(value);
-        return url.protocol === 'http:' || url.protocol === 'https:';
-      } catch {
-        return false;
-      }
-    }, 'URL inválida')
-    .nullish(),
-);
+const linkedinSchema = httpUrlSchema(2048, 'nullish');
 
 const notasSchema = z.preprocess(
   emptyToUndefined,

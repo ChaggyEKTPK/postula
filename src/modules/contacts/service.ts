@@ -1,5 +1,9 @@
 import { pool } from '../../db/pool.js';
 import { BadRequestError, NotFoundError } from '../../lib/errors.js';
+import { ensureApplicationOwned } from '../../lib/ownership.js';
+import { decodeCursor, encodeCursor } from '../../lib/pagination.js';
+import type { PaginationQuery } from '../../lib/pagination.js';
+import { buildUpdateSet } from '../../lib/sql.js';
 import type {
   CreateContactInput,
   UpdateContactInput,
@@ -16,6 +20,9 @@ import type {
 const COLUMNS = `id, application_id, nombre, rol, email, linkedin, notas,
   created_at, updated_at`;
 
+/** Columnas editables por `PATCH .../contacts/:contactId` (allowlist del SQL). */
+const UPDATE_COLUMNS = ['nombre', 'rol', 'email', 'linkedin', 'notas'] as const;
+
 export type Contact = {
   id: string;
   application_id: string;
@@ -28,37 +35,55 @@ export type Contact = {
   updated_at: Date;
 };
 
-/** Comprueba que la postulación existe y es del usuario. */
-async function ensureApplicationOwned(
-  userId: string,
-  applicationId: string,
-): Promise<void> {
-  const result = await pool.query(
-    'SELECT 1 FROM applications WHERE id = $1 AND user_id = $2',
-    [applicationId, userId],
-  );
-
-  if (result.rowCount === 0) {
-    throw new NotFoundError('Postulación no encontrada');
-  }
-}
+export type ListContactsResult = {
+  contacts: Contact[];
+  nextCursor: string | null;
+};
 
 /** Lista los contactos de una postulación del usuario, del más antiguo al más nuevo. */
 export async function listContacts(
   userId: string,
   applicationId: string,
-): Promise<Contact[]> {
+  query: PaginationQuery,
+): Promise<ListContactsResult> {
   await ensureApplicationOwned(userId, applicationId);
+
+  const params: unknown[] = [applicationId];
+  let cursorCondition = '';
+
+  if (query.cursor) {
+    const cursor = decodeCursor(query.cursor);
+
+    params.push(cursor.value);
+    const createdAt = `$${params.length}`;
+    params.push(cursor.id);
+    const id = `$${params.length}`;
+
+    cursorCondition = `AND (date_trunc('milliseconds', created_at), id) > (${createdAt}::timestamptz, ${id}::uuid)`;
+  }
+
+  // Una fila de más para saber si existe página siguiente.
+  params.push(query.limit + 1);
+  const limit = `$${params.length}`;
 
   const result = await pool.query<Contact>(
     `SELECT ${COLUMNS}
      FROM contacts
-     WHERE application_id = $1
-     ORDER BY created_at ASC, id ASC`,
-    [applicationId],
+     WHERE application_id = $1 ${cursorCondition}
+     ORDER BY date_trunc('milliseconds', created_at) ASC, id ASC
+     LIMIT ${limit}`,
+    params,
   );
 
-  return result.rows;
+  const hasMore = result.rows.length > query.limit;
+  const contacts = hasMore ? result.rows.slice(0, query.limit) : result.rows;
+  const last = contacts.at(-1);
+
+  return {
+    contacts,
+    nextCursor:
+      hasMore && last ? encodeCursor(last.created_at, last.id) : null,
+  };
 }
 
 /**
@@ -107,19 +132,17 @@ export async function updateContact(
   contactId: string,
   input: UpdateContactInput,
 ): Promise<Contact> {
-  const fields: string[] = [];
   const params: unknown[] = [contactId, applicationId];
 
-  for (const [key, value] of Object.entries(input)) {
-    if (value === undefined) {
-      continue;
-    }
+  const { assignments, values } = buildUpdateSet(
+    input,
+    UPDATE_COLUMNS,
+    params.length + 1,
+  );
 
-    params.push(value);
-    fields.push(`${key} = $${params.length}`);
-  }
+  params.push(...values);
 
-  if (fields.length === 0) {
+  if (assignments.length === 0) {
     throw new BadRequestError('Envía al menos un campo para actualizar');
   }
 
@@ -128,7 +151,7 @@ export async function updateContact(
 
   const result = await pool.query<Contact>(
     `UPDATE contacts
-     SET ${fields.join(', ')}
+     SET ${assignments.join(', ')}
      WHERE id = $1
        AND application_id = $2
        AND EXISTS (

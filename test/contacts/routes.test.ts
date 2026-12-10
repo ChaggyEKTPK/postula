@@ -2,6 +2,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { app } from '../../src/app.js';
 import { pool } from '../../src/db/pool.js';
+import { auth, crearPostulacion, crearUsuario } from '../helpers.js';
 
 /**
  * Tests de integración de contactos.
@@ -15,36 +16,10 @@ const PREFIJO = 'test-contacts-';
 const sufijo = Date.now();
 const emailA = `${PREFIJO}a-${sufijo}@example.com`;
 const emailB = `${PREFIJO}b-${sufijo}@example.com`;
-const password = 'Password123!';
 
 let tokenA = '';
 let tokenB = '';
 let applicationId = '';
-
-function auth(token: string): { Authorization: string } {
-  return { Authorization: `Bearer ${token}` };
-}
-
-async function crearUsuario(email: string): Promise<string> {
-  await request(app)
-    .post('/auth/register')
-    .send({ email, password, nombre: 'Test' });
-
-  const login = await request(app)
-    .post('/auth/login')
-    .send({ email, password });
-
-  return login.body.token as string;
-}
-
-async function crearPostulacion(token: string): Promise<string> {
-  const response = await request(app)
-    .post('/applications')
-    .set(auth(token))
-    .send({ empresa: 'Contactos SA', puesto: 'Backend' });
-
-  return response.body.application.id as string;
-}
 
 beforeAll(async () => {
   tokenA = await crearUsuario(emailA);
@@ -256,6 +231,62 @@ describe('DELETE /applications/:id/contacts/:contactId', () => {
       .set(auth(tokenA));
 
     expect(segunda.status).toBe(404);
+  });
+});
+
+describe('paginación', () => {
+  it('pagina los contactos con limit y cursor sin repetirlos', async () => {
+    const postulacion = await crearPostulacion(tokenA);
+
+    for (const nombre of ['Uno', 'Dos', 'Tres']) {
+      const creado = await request(app)
+        .post(`/applications/${postulacion}/contacts`)
+        .set(auth(tokenA))
+        .send({ nombre });
+
+      expect(creado.status).toBe(201);
+    }
+
+    const primera = await request(app)
+      .get(`/applications/${postulacion}/contacts?limit=2`)
+      .set(auth(tokenA));
+
+    expect(primera.status).toBe(200);
+    expect(primera.body.contacts).toHaveLength(2);
+    expect(primera.body.nextCursor).toEqual(expect.any(String));
+
+    const segunda = await request(app)
+      .get(
+        `/applications/${postulacion}/contacts?limit=2&cursor=${encodeURIComponent(primera.body.nextCursor)}`,
+      )
+      .set(auth(tokenA));
+
+    expect(segunda.status).toBe(200);
+    expect(segunda.body.contacts).toHaveLength(1);
+    expect(segunda.body.nextCursor).toBeNull();
+
+    const nombres = [
+      ...primera.body.contacts,
+      ...segunda.body.contacts,
+    ].map((contacto: { nombre: string }) => contacto.nombre);
+
+    expect(nombres.sort()).toEqual(['Dos', 'Tres', 'Uno']);
+  });
+
+  it('responde 400 con un cursor inválido', async () => {
+    const response = await request(app)
+      .get(`/applications/${applicationId}/contacts?cursor=no-es-un-cursor`)
+      .set(auth(tokenA));
+
+    expect(response.status).toBe(400);
+  });
+
+  it('responde 400 si limit supera el máximo', async () => {
+    const response = await request(app)
+      .get(`/applications/${applicationId}/contacts?limit=201`)
+      .set(auth(tokenA));
+
+    expect(response.status).toBe(400);
   });
 });
 

@@ -1,6 +1,6 @@
 {
   "name": "postula",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "API REST para gestionar postulaciones de empleo",
   "main": "dist/server.js",
   "type": "module",
@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "db:migrate": "tsx --env-file-if-exists=.env src/db/migrate.ts",
     "db:seed": "tsx --env-file-if-exists=.env src/db/seed-cli.ts",
+    "db:cleanup": "tsx --env-file-if-exists=.env src/db/cleanup-cli.ts",
     "test": "vitest run",
     "test:watch": "vitest"
   },

@@ -1,4 +1,5 @@
 import type { Request, RequestHandler } from 'express';
+import { pool } from '../db/pool.js';
 import { UnauthorizedError } from '../lib/errors.js';
 import { verifyToken } from '../lib/jwt.js';
 
@@ -25,11 +26,16 @@ export function getAuthenticatedUserId(req: Request): string {
  * Espera `Authorization: Bearer <token>`, valida el JWT y deja el id del
  * usuario en `req.user`. Si algo falla responde 401 antes de llegar a la ruta.
  *
+ * Además del JWT, comprueba que la cuenta siga existiendo. Un token de una
+ * cuenta borrada seguiría siendo criptográficamente válido hasta expirar, y sin
+ * esta consulta las rutas devolverían listas vacías o fallarían con un 500 por
+ * clave foránea. La consulta es un `SELECT 1` por índice primario.
+ *
  * Se usa en todas las rutas protegidas. Cuando una ruta necesite el usuario,
  * ya puede asumir que `req.user` existe... salvo que alguien olvide montar este
  * middleware, por eso las rutas comprueban el valor igualmente.
  */
-export const requireAuth: RequestHandler = (req, _res, next) => {
+export const requireAuth: RequestHandler = async (req, _res, next) => {
   const authHeader = req.header('authorization') ?? '';
 
   // Acepta "Bearer" sin importar mayúsculas/minúsculas y tolera espacios.
@@ -48,6 +54,14 @@ export const requireAuth: RequestHandler = (req, _res, next) => {
     // No se distingue entre token malformado y expirado: al cliente no le sirve
     // esa diferencia y evita dar pistas.
     throw new UnauthorizedError('Token inválido o expirado');
+  }
+
+  const user = await pool.query('SELECT 1 FROM users WHERE id = $1', [userId]);
+
+  if (user.rowCount === 0) {
+    // Igual que en `getUserById`: para el cliente es una sesión que debe
+    // descartar, no un recurso inexistente.
+    throw new UnauthorizedError('Sesión inválida');
   }
 
   req.user = { id: userId };

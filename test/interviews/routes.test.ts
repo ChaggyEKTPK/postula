@@ -2,6 +2,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { app } from '../../src/app.js';
 import { pool } from '../../src/db/pool.js';
+import { auth, crearPostulacion, crearUsuario } from '../helpers.js';
 
 /**
  * Tests de integración de entrevistas.
@@ -14,36 +15,10 @@ const PREFIJO = 'test-interviews-';
 const sufijo = Date.now();
 const emailA = `${PREFIJO}ia-${sufijo}@example.com`;
 const emailB = `${PREFIJO}ib-${sufijo}@example.com`;
-const password = 'Password123!';
 
 let tokenA = '';
 let tokenB = '';
 let applicationId = '';
-
-function auth(token: string): { Authorization: string } {
-  return { Authorization: `Bearer ${token}` };
-}
-
-async function crearUsuario(email: string): Promise<string> {
-  await request(app)
-    .post('/auth/register')
-    .send({ email, password, nombre: 'Test' });
-
-  const login = await request(app)
-    .post('/auth/login')
-    .send({ email, password });
-
-  return login.body.token as string;
-}
-
-async function crearPostulacion(token: string): Promise<string> {
-  const response = await request(app)
-    .post('/applications')
-    .set(auth(token))
-    .send({ empresa: 'Entrevistas SA', puesto: 'Backend' });
-
-  return response.body.application.id as string;
-}
 
 beforeAll(async () => {
   tokenA = await crearUsuario(emailA);
@@ -261,6 +236,59 @@ describe('DELETE /applications/:id/interviews/:interviewId', () => {
       .set(auth(tokenA));
 
     expect(segunda.status).toBe(404);
+  });
+});
+
+describe('paginación', () => {
+  it('pagina las entrevistas con limit y cursor por fecha', async () => {
+    const postulacion = await crearPostulacion(tokenA);
+
+    const fechas = [
+      ['Primera', '2027-01-10T15:00:00Z'],
+      ['Segunda', '2027-01-11T15:00:00Z'],
+      ['Tercera', '2027-01-12T15:00:00Z'],
+    ] as const;
+
+    for (const [etapa, fecha] of fechas) {
+      const creada = await request(app)
+        .post(`/applications/${postulacion}/interviews`)
+        .set(auth(tokenA))
+        .send({ etapa, fecha });
+
+      expect(creada.status).toBe(201);
+    }
+
+    const primera = await request(app)
+      .get(`/applications/${postulacion}/interviews?limit=2`)
+      .set(auth(tokenA));
+
+    expect(primera.status).toBe(200);
+    expect(
+      primera.body.interviews.map((i: { etapa: string }) => i.etapa),
+    ).toEqual(['Primera', 'Segunda']);
+    expect(primera.body.nextCursor).toEqual(expect.any(String));
+
+    const segunda = await request(app)
+      .get(
+        `/applications/${postulacion}/interviews?limit=2&cursor=${encodeURIComponent(primera.body.nextCursor)}`,
+      )
+      .set(auth(tokenA));
+
+    expect(segunda.status).toBe(200);
+    expect(
+      segunda.body.interviews.map((i: { etapa: string }) => i.etapa),
+    ).toEqual(['Tercera']);
+    expect(segunda.body.nextCursor).toBeNull();
+  });
+
+  it('responde 400 con un cursor inválido', async () => {
+    const response = await request(app)
+      .get(
+        `/applications/${applicationId}/interviews?cursor=no-es-un-cursor`,
+      )
+      .set(auth(tokenA));
+
+    expect(response.status).toBe(400);
   });
 });
 

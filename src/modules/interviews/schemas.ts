@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { emptyToUndefined } from '../../lib/validation.js';
 
 /**
  * Esquemas de entrevistas.
@@ -16,11 +17,6 @@ export const MODALIDADES_ENTREVISTA = [
 ] as const;
 
 export const RESULTADOS_ENTREVISTA = ['pendiente', 'paso', 'no_paso'] as const;
-
-/** La cadena vacía de un formulario se trata como “campo sin valor”. */
-function emptyToUndefined(value: unknown): unknown {
-  return typeof value === 'string' && value.trim() === '' ? undefined : value;
-}
 
 export const modalidadEntrevistaSchema = z.enum(MODALIDADES_ENTREVISTA);
 export const resultadoEntrevistaSchema = z.enum(RESULTADOS_ENTREVISTA);

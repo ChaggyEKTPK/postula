@@ -103,6 +103,9 @@ const envSchema = z
       .default('info'),
     CORS_ORIGINS: corsOriginsSchema,
     DATABASE_URL: databaseUrlSchema,
+    // Solo lo lee `npm run db:cleanup`: en producción hay que habilitarlo de
+    // forma explícita para que un cron pueda borrar cuentas demo.
+    ALLOW_DEMO_CLEANUP: z.enum(['0', '1']).default('0'),
     JWT_SECRET: z
       .string()
       .min(32, 'JWT_SECRET debe tener al menos 32 caracteres')

@@ -10,6 +10,16 @@ export type AuthTokenPayload = {
 };
 
 /**
+ * Forma de un UUID.
+ *
+ * El `sub` lo genera PostgreSQL (`gen_random_uuid()`), así que cualquier otro
+ * valor es un token fabricado o corrupto. Se rechaza en la verificación para no
+ * llegar a consultar la base con un id que nunca podrá existir.
+ */
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
  * Firma un token para el usuario.
  *
  * `algorithm: 'HS256'` fija el algoritmo al firmar. Ver `verifyToken` para la
@@ -34,7 +44,11 @@ export function verifyToken(token: string): AuthTokenPayload {
     algorithms: ['HS256'],
   });
 
-  if (typeof payload === 'string' || typeof payload.sub !== 'string') {
+  if (
+    typeof payload === 'string' ||
+    typeof payload.sub !== 'string' ||
+    !UUID_PATTERN.test(payload.sub)
+  ) {
     throw new Error('Token inválido');
   }
 

@@ -2,6 +2,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { app } from '../../src/app.js';
 import { pool } from '../../src/db/pool.js';
+import { auth, crearPostulacion, crearUsuario } from '../helpers.js';
 
 /**
  * Tests de integración de estadísticas.
@@ -15,38 +16,9 @@ const PREFIJO = 'test-stats-';
 const sufijo = Date.now();
 const emailA = `${PREFIJO}a-${sufijo}@example.com`;
 const emailB = `${PREFIJO}b-${sufijo}@example.com`;
-const password = 'Password123!';
 
 let tokenA = '';
 let tokenB = '';
-
-function auth(token: string): { Authorization: string } {
-  return { Authorization: `Bearer ${token}` };
-}
-
-async function crearUsuario(email: string): Promise<string> {
-  await request(app)
-    .post('/auth/register')
-    .send({ email, password, nombre: 'Test' });
-
-  const login = await request(app)
-    .post('/auth/login')
-    .send({ email, password });
-
-  return login.body.token as string;
-}
-
-async function crearPostulacion(
-  token: string,
-  body: Record<string, unknown>,
-): Promise<string> {
-  const response = await request(app)
-    .post('/applications')
-    .set(auth(token))
-    .send(body);
-
-  return response.body.application.id as string;
-}
 
 async function cambiarEstado(
   token: string,

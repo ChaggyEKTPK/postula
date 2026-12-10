@@ -16,6 +16,7 @@ const email = `${PREFIJO}${Date.now()}@example.com`;
 const password = 'Password123!';
 
 let token = '';
+let userId = '';
 
 afterAll(async () => {
   await pool.query('DELETE FROM users WHERE email LIKE $1', [`${PREFIJO}%`]);
@@ -31,6 +32,8 @@ describe('POST /auth/register', () => {
     expect(response.status).toBe(201);
     expect(response.body.user.email).toBe(email);
     expect(response.body.user).not.toHaveProperty('password_hash');
+
+    userId = response.body.user.id;
   });
 
   it('responde 409 si el correo ya existe, sin distinguir mayúsculas', async () => {
@@ -97,6 +100,102 @@ describe('GET /me', () => {
 
   it('responde 401 sin token', async () => {
     const response = await request(app).get('/me');
+
+    expect(response.status).toBe(401);
+  });
+});
+
+describe('DELETE /me', () => {
+  it('responde 401 sin token', async () => {
+    const response = await request(app).delete('/me');
+
+    expect(response.status).toBe(401);
+  });
+
+  it('elimina la cuenta y sus datos en cascada', async () => {
+    // Datos dependientes: las claves foráneas deben borrarlos con el usuario.
+    const created = await request(app)
+      .post('/applications')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ empresa: 'Cascada', puesto: 'Prueba' });
+
+    expect(created.status).toBe(201);
+
+    const applicationId = created.body.application.id as string;
+
+    const contact = await request(app)
+      .post(`/applications/${applicationId}/contacts`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({ nombre: 'Contacto de prueba' });
+
+    expect(contact.status).toBe(201);
+
+    const deleted = await request(app)
+      .delete('/me')
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(deleted.status).toBe(204);
+    expect(deleted.text).toBe('');
+
+    // El JWT sigue siendo válido, pero ya no hay cuenta detrás. Todas las rutas
+    // protegidas deben responder 401, no listas vacías ni ceros.
+    const protegidas = [
+      '/me',
+      '/applications',
+      '/stats',
+      `/applications/${applicationId}/contacts`,
+      `/applications/${applicationId}/interviews`,
+    ];
+
+    for (const path of protegidas) {
+      const response = await request(app)
+        .get(path)
+        .set('Authorization', `Bearer ${token}`);
+
+      expect(response.status, path).toBe(401);
+    }
+
+    // Antes esto llegaba a la base y fallaba con 500 por la FK `user_id`.
+    const create = await request(app)
+      .post('/applications')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ empresa: 'Fantasma', puesto: 'Prueba' });
+
+    expect(create.status).toBe(401);
+
+    const me = await request(app)
+      .get('/me')
+      .set('Authorization', `Bearer ${token}`);
+
+    expect(me.status).toBe(401);
+
+    const login = await request(app)
+      .post('/auth/login')
+      .send({ email, password });
+
+    expect(login.status).toBe(401);
+
+    const users = await pool.query('SELECT 1 FROM users WHERE id = $1', [
+      userId,
+    ]);
+    const applications = await pool.query(
+      'SELECT 1 FROM applications WHERE user_id = $1',
+      [userId],
+    );
+    const contacts = await pool.query(
+      'SELECT 1 FROM contacts WHERE application_id = $1',
+      [applicationId],
+    );
+
+    expect(users.rowCount).toBe(0);
+    expect(applications.rowCount).toBe(0);
+    expect(contacts.rowCount).toBe(0);
+  });
+
+  it('responde 401 si se repite con el mismo token', async () => {
+    const response = await request(app)
+      .delete('/me')
+      .set('Authorization', `Bearer ${token}`);
 
     expect(response.status).toBe(401);
   });

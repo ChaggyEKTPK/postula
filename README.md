@@ -6,7 +6,8 @@ API REST para registrar y dar seguimiento a postulaciones de empleo: empresas, p
 
 El objetivo es contar con una herramienta personal para organizar la búsqueda de trabajo y, al mismo tiempo, servir como proyecto de portafolio backend construido con TypeScript, Express y PostgreSQL.
 
-> **Última actualización:** 7 de diciembre de 2026.
+> **Última actualización:** 9 de diciembre de 2026.
+> **Versión del contrato:** 1.2.0 (consultable en `/openapi.json`).
 
 ---
 
@@ -42,8 +43,9 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - Esquema inicial de PostgreSQL con cinco tablas.
 - PostgreSQL 18 local mediante **Docker Compose**.
 - Pool de conexiones a PostgreSQL con `pg`.
-- **Capa de autenticación**: hash con bcrypt (coste 12), firma/verificación JWT (HS256, 7 días), esquemas Zod de registro/login, servicio de registro/login/perfil y middlewares de validación, autenticación y errores.
-- **Endpoints HTTP de auth**: `POST /auth/register`, `POST /auth/login` y `GET /me`.
+- **Capa de autenticación**: hash con bcrypt (coste 12), firma/verificación JWT (HS256, 7 días), esquemas Zod de registro/login, servicio de registro/login/perfil y middlewares de validación, autenticación y errores. `requireAuth` comprueba además que la cuenta siga existiendo, así que el token de una cuenta borrada recibe `401` en todas las rutas protegidas.
+- **Endpoints HTTP de auth**: `POST /auth/register`, `POST /auth/login`, `GET /me` y `DELETE /me`.
+- **Borrado de cuenta**: `DELETE /me` elimina el usuario y, en cascada, sus postulaciones, contactos, entrevistas e historial de estados.
 - `src/app.ts` separado de `src/server.ts`, con `express.json()`, ruta 404 y manejador central de errores.
 - Helmet, `x-powered-by` desactivado, `trust proxy` y rate limiting en `/auth` (20 intentos por IP cada 15 minutos).
 - `GET /ready` (y su alias `/health/ready`) para comprobar la conexión a PostgreSQL.
@@ -58,19 +60,35 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **CRUD de postulaciones**: crear, listar con filtros, ver detalle con historial, editar, cambiar estado y borrar.
 - **Historial de estados**: cada cambio se registra en `application_events` dentro de la misma transacción (`SELECT ... FOR UPDATE`).
 - **Paginación keyset** por `(created_at, id)` y filtros por estado, empresa, fechas y texto.
-- **Contactos y entrevistas** anidados a cada postulación, con ownership en dos niveles y validación de fechas ISO 8601.
+- **Contactos y entrevistas** anidados a cada postulación, con ownership en dos niveles, validación de fechas ISO 8601 y listados paginados.
+- **Historial paginado**: `GET /applications/:id/events`; el detalle incluye como máximo los 100 eventos más recientes.
 - **Estadísticas**: resumen por estado y modalidad, tasas de conversión, entrevistas, contactos, serie de 6 meses y tiempo medio hasta aplicar.
 - **Documentación OpenAPI 3.1** en `docs/openapi.yaml`, Swagger UI en `/docs` y especificación descargable en `/openapi.json`.
 - **Seed demo idempotente** (`npm run db:seed`) con usuario, 12 postulaciones, contactos, entrevistas e historial coherente; bloqueado en producción y contra bases remotas.
+- **Limpieza de cuentas demo** (`npm run db:cleanup`) con retención configurable, modo `--dry-run` y la misma guarda de base local que el seed.
 - **CORS con allowlist** configurable por `CORS_ORIGINS`, preflight con caché y `X-Request-Id` expuesto al frontend.
-- **Logs JSON con `pino`**, id de correlación por petición, redacción de credenciales y exclusión de los chequeos de salud.
-- **Rate limit** de `/public/stats` (60 peticiones por IP cada minuto).
-- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, documentación, seed, CORS, logging y rate limit con Vitest y Supertest (116 tests).
+- **Logs JSON con `pino`**, id de correlación por petición, redacción de credenciales, URL sin query string y errores sin campos internos de PostgreSQL.
+- **Rate limit** de `/auth` (20 intentos por IP cada 15 minutos), `/public/stats` (60 peticiones por IP cada minuto) y escrituras autenticadas (200 por usuario cada 15 minutos).
+- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, documentación, seed, limpieza demo, CORS, logging y rate limit con Vitest y Supertest (142 tests).
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
 ### Todavía no implementado
 
 - Importación de vacantes por URL, búsqueda de vacantes y postulación asistida (fase post-v1).
+
+### Fuera de alcance de la v1
+
+Decidido, no olvidado:
+
+- **Gestión de contraseña**: cambiarla o recuperarla; la recuperación por email necesita un proveedor de correo.
+- **Verificación de email**; también requiere proveedor de correo.
+- **Refresh tokens** y revocación de sesiones: el JWT dura 7 días y no guarda estado.
+- **Política de retención automática programada**: existe `npm run db:cleanup`, pero aún no hay un cron que lo ejecute.
+- **Notificaciones** (email o push) y **exportación CSV**.
+- **Reglas de transición de estado**: hoy cualquier estado puede pasar a cualquier otro.
+- **Idempotencia** en `POST /applications`; la UI debe deshabilitar el botón al enviar.
+
+Se revisarán al planear la v1.1 o la demo pública del sitio.
 
 ---
 
@@ -127,7 +145,7 @@ En local, PostgreSQL corre en un contenedor de Docker. En producción, la API de
 | bcryptjs | Hash de contraseñas (implementado) |
 | jsonwebtoken | Firma y verificación de JWT (implementado) |
 | Helmet | Cabeceras HTTP de seguridad |
-| express-rate-limit | Límite de intentos en `/auth` y de peticiones a `/public/stats` |
+| express-rate-limit | Límite de intentos en `/auth`, peticiones a `/public/stats` y escrituras por usuario |
 | cors | Allowlist de orígenes y preflight |
 | pino + pino-http | Logs JSON y registro de peticiones |
 | swagger-ui-express + yaml | Swagger UI y carga del contrato OpenAPI |
@@ -313,6 +331,7 @@ PORT=3000
 LOG_LEVEL=info
 CORS_ORIGINS=http://localhost:4321
 DATABASE_URL=postgres://postula:postula@localhost:5432/postula
+ALLOW_DEMO_CLEANUP=0
 JWT_SECRET=reemplaza-esto-con-la-salida-de-openssl-rand-hex-32
 ```
 
@@ -323,6 +342,7 @@ JWT_SECRET=reemplaza-esto-con-la-salida-de-openssl-rand-hex-32
 | `LOG_LEVEL` | No | `info` | Nivel de `pino`: `fatal`, `error`, `warn`, `info`, `debug`, `trace` o `silent`. En tests se fuerza `silent`. |
 | `CORS_ORIGINS` | No | `http://localhost:4321` fuera de producción | Orígenes permitidos, separados por comas y sin ruta final. En producción, si se omite, solo se acepta el mismo origen. |
 | `DATABASE_URL` | Sí | — | Cadena de conexión a PostgreSQL. Debe empezar por `postgres://` o `postgresql://`. |
+| `ALLOW_DEMO_CLEANUP` | No | `0` | Solo afecta a `npm run db:cleanup`. En producción debe valer `1` para habilitar la limpieza; en local se ignora porque el host ya debe ser local. |
 | `JWT_SECRET` | Sí | — | Secreto para firmar JWT. Mínimo 32 caracteres; se rechaza el valor de ejemplo. |
 
 La aplicación valida estas variables al arrancar. Si falta una o tiene un formato inválido, el proceso termina con un mensaje de error antes de aceptar peticiones.
@@ -405,6 +425,20 @@ Por seguridad, se niega a ejecutarse si:
 - El host de `DATABASE_URL` no es `localhost`, `127.0.0.1` o `::1`.
 
 Así un `.env` de desarrollo apuntando a Neon tampoco recibe datos demo. No existe una opción `--force`.
+
+### Limpieza de cuentas demo
+
+```bash
+npm run db:cleanup                # borra cuentas con más de 7 días
+npm run db:cleanup -- --dry-run   # muestra qué borraría
+npm run db:cleanup -- --days=30   # cambia la retención
+```
+
+La demo pública debe crear cuentas efímeras con el dominio `@demo.postula.local`. La limpieza borra esas cuentas cuando superan la retención; el usuario del seed (`demo@postula.local`) no coincide y se conserva. Como el borrado es en cascada, también elimina sus postulaciones, contactos, entrevistas y eventos.
+
+En local el script exige la misma guarda que el seed: se niega a ejecutarse contra un host que no sea local. En producción (Render + Neon) necesita `ALLOW_DEMO_CLEANUP=1`, para que solo un cron configurado a propósito pueda borrar cuentas demo. Sin esa variable responde con un error explicativo.
+
+Un cron de Render ejecutaría `npm run db:cleanup` con su propio `DATABASE_URL` y `ALLOW_DEMO_CLEANUP=1`; el comando usa `tsx`, igual que el seed y las migraciones.
 
 ### Modelo futuro para importación y búsqueda (no implementado)
 
@@ -512,9 +546,10 @@ Todas las rutas requieren `Authorization: Bearer <token>` y solo operan sobre la
 |---|---|---|
 | `POST` | `/applications` | `201` con `{ application }`. |
 | `GET` | `/applications` | `200` con `{ applications, nextCursor }`. |
-| `GET` | `/applications/:id` | `200` con `{ application, events }`. |
+| `GET` | `/applications/:id` | `200` con `{ application, events }` (máximo 100 eventos recientes). |
 | `PATCH` | `/applications/:id` | `200` con `{ application }`. No acepta `estado`. |
 | `PATCH` | `/applications/:id/estado` | `200` con `{ application, event }`. |
+| `GET` | `/applications/:id/events` | `200` con `{ events, nextCursor }`. |
 | `DELETE` | `/applications/:id` | `204` sin cuerpo. |
 
 Crear una postulación:
@@ -551,7 +586,7 @@ curl 'http://localhost:3000/applications?estado=aplicado&empresa=acme&limit=20' 
 | `limit` | 1–100, por defecto 20. |
 | `cursor` | Valor opaco de `nextCursor` para la página siguiente. |
 
-La paginación es keyset por `(created_at, id)`: no se repiten ni se saltan filas aunque se creen postulaciones entre páginas.
+La paginación es keyset por `(created_at, id)`: no se repiten ni se saltan filas aunque se creen postulaciones entre páginas. El historial completo de estados se consulta en `GET /applications/:id/events` con los mismos parámetros `limit` y `cursor`.
 
 Cambiar el estado:
 
@@ -572,7 +607,7 @@ Contactos y entrevistas son subrecursos de una postulación. Todas las rutas req
 
 | Método | Ruta | Respuesta |
 |---|---|---|
-| `GET` | `/applications/:id/contacts` | `200` con `{ contacts }`. |
+| `GET` | `/applications/:id/contacts` | `200` con `{ contacts, nextCursor }`. |
 | `POST` | `/applications/:id/contacts` | `201` con `{ contact }`. |
 | `PATCH` | `/applications/:id/contacts/:contactId` | `200` con `{ contact }`. |
 | `DELETE` | `/applications/:id/contacts/:contactId` | `204` sin cuerpo. |
@@ -586,13 +621,13 @@ curl -X POST http://localhost:3000/applications/<id>/contacts \
   -d '{"nombre":"Ana Pérez","rol":"Reclutadora","email":"ana@example.com","linkedin":"https://linkedin.com/in/ana"}'
 ```
 
-`nombre` es obligatorio (1–120). `rol` (máx. 80), `email`, `linkedin` y `notas` (máx. 2000) son opcionales; una cadena vacía o `null` los guarda como `null`. El listado va del más antiguo al más nuevo.
+`nombre` es obligatorio (1–120). `rol` (máx. 80), `email`, `linkedin` y `notas` (máx. 2000) son opcionales; una cadena vacía o `null` los guarda como `null`. El listado va del más antiguo al más nuevo y acepta `limit` (1–200, por defecto 50) y `cursor`.
 
 #### Entrevistas
 
 | Método | Ruta | Respuesta |
 |---|---|---|
-| `GET` | `/applications/:id/interviews` | `200` con `{ interviews }`. |
+| `GET` | `/applications/:id/interviews` | `200` con `{ interviews, nextCursor }`. |
 | `POST` | `/applications/:id/interviews` | `201` con `{ interview }`. |
 | `PATCH` | `/applications/:id/interviews/:interviewId` | `200` con `{ interview }`. |
 | `DELETE` | `/applications/:id/interviews/:interviewId` | `204` sin cuerpo. |
@@ -615,7 +650,7 @@ curl -X POST http://localhost:3000/applications/<id>/interviews \
 | `notas` | Opcional, máx. 2000. |
 | `resultado` | `pendiente` por defecto; también `paso` o `no_paso`. |
 
-El listado ordena por `fecha` ascendente (las próximas primero). Crear una entrevista no cambia el estado de la postulación: eso se hace explícitamente con `PATCH /applications/:id/estado`.
+El listado ordena por `fecha` ascendente (las próximas primero) y acepta `limit` (1–200, por defecto 50) y `cursor`. Crear una entrevista no cambia el estado de la postulación: eso se hace explícitamente con `PATCH /applications/:id/estado`.
 
 ### Estadísticas
 
@@ -659,7 +694,7 @@ curl http://localhost:3000/openapi.json
 
 En producción se sirven en `https://postula-gnrq.onrender.com/docs` y `https://postula-gnrq.onrender.com/openapi.json`.
 
-`/docs` redirige a `/docs/` para que los assets relativos de Swagger UI resuelvan correctamente. Desde “Authorize” puedes pegar el JWT de `/auth/login` y probar los endpoints privados con “Try it out”. La especificación vive en [`docs/openapi.yaml`](docs/openapi.yaml) y su versión (`0.1.0`) se mantiene alineada con `package.json` hasta el tag `v1.0.0`.
+`/docs` redirige a `/docs/` para que los assets relativos de Swagger UI resuelvan correctamente. Desde “Authorize” puedes pegar el JWT de `/auth/login` y probar los endpoints privados con “Try it out”. La especificación vive en [`docs/openapi.yaml`](docs/openapi.yaml) y su versión (`1.2.0`) se mantiene alineada con `package.json`.
 
 ### Códigos de estado
 
@@ -672,7 +707,7 @@ En producción se sirven en `https://postula-gnrq.onrender.com/docs` y `https://
 | `401` | No autenticado o credenciales inválidas. |
 | `404` | Recurso o ruta no encontrada. |
 | `409` | Conflicto, por ejemplo email duplicado. |
-| `429` | Demasiados intentos en `/auth` (20 por IP cada 15 minutos) o demasiadas peticiones a `/public/stats` (60 por IP cada minuto). |
+| `429` | Demasiados intentos en `/auth` (20 por IP cada 15 minutos), demasiadas peticiones a `/public/stats` (60 por IP cada minuto) o demasiadas escrituras autenticadas (200 por usuario cada 15 minutos). |
 | `500` | Error interno. |
 | `503` | Base de datos no disponible en `/ready`. |
 
@@ -688,6 +723,7 @@ En producción se sirven en `https://postula-gnrq.onrender.com/docs` y `https://
 | `npm run typecheck` | `tsc --noEmit && tsc --noEmit -p tsconfig.test.json` | Verifica tipos de `src/` y de `test/`. |
 | `npm run db:migrate` | `tsx --env-file-if-exists=.env src/db/migrate.ts` | Aplica migraciones pendientes. Acepta `--status` y `--baseline`. |
 | `npm run db:seed` | `tsx --env-file-if-exists=.env src/db/seed-cli.ts` | Carga los datos demo locales. Bloqueado en producción y con bases remotas. |
+| `npm run db:cleanup` | `tsx --env-file-if-exists=.env src/db/cleanup-cli.ts` | Borra cuentas demo antiguas. Acepta `--dry-run` y `--days=N`. |
 | `npm test` | `vitest run` | Ejecuta la suite de tests. |
 | `npm run test:watch` | `vitest` | Tests en modo interactivo. |
 
@@ -711,24 +747,32 @@ test/
     jwt.test.ts         firma, expiración, secreto incorrecto y alg none
     schemas.test.ts     normalización de email y límites de Zod
     middleware.test.ts  requireAuth con y sin token
-    routes.test.ts      register, login y /me contra PostgreSQL
+    routes.test.ts      register, login, /me y borrado en cascada
+    rate-limit.test.ts  bloqueo del intento 21 con 429
+  http/
+    body-errors.test.ts 413 por cuerpo grande y 415 por charset no UTF
   applications/
-    routes.test.ts      CRUD, ownership, transacción de estados y paginación
+    routes.test.ts      CRUD, ownership, transacción de estados, paginación y eventos
+    write-rate-limit.test.ts  límite de escrituras por usuario
   contacts/
-    routes.test.ts      CRUD, ownership, validaciones y cascada
+    routes.test.ts      CRUD, ownership, validaciones, paginación y cascada
   interviews/
-    routes.test.ts      CRUD, fechas ISO 8601, ownership y cascada
+    routes.test.ts      CRUD, fechas ISO 8601, ownership, paginación y cascada
   stats/
     routes.test.ts      conteos, tasas, serie mensual, aislamiento y endpoint público
   db/
     seed.test.ts        datos demo, estados coherentes e idempotencia
-  cors.test.ts          allowlist, preflight y peticiones sin Origin
+    cleanup.test.ts     retención, dry-run y borrado de cuentas demo
+    safety.test.ts      guardas de seed y limpieza por entorno y host
+  cors.test.ts          allowlist, preflight, origen denegado y peticiones sin Origin
   logging.test.ts       X-Request-Id generado, reutilizado y validado
   public-stats/
     rate-limit.test.ts  bloqueo de la petición 61 con 429
 ```
 
-Los tests de integración usan la base indicada en `DATABASE_URL` (PostgreSQL local o el servicio de CI) y solo crean correos con prefijo `test-auth-`, `test-apps-`, `test-contacts-`, `test-interviews-`, `test-stats-` o `test-seed-`; al terminar borran esas filas y, en cascada, sus postulaciones, contactos y entrevistas. Si ejecutas `npm test` sin `.env`, `test/setup.ts` usa `postgres://postula:postula@localhost:5432/postula`.
+Los tests de integración usan la base indicada en `DATABASE_URL` (PostgreSQL local o el servicio de CI) y solo crean correos con prefijo `test-auth-`, `test-apps-`, `test-contacts-`, `test-interviews-`, `test-stats-`, `test-seed-` o `test-cleanup-`; al terminar borran esas filas y, en cascada, sus postulaciones, contactos y entrevistas. Si ejecutas `npm test` sin `.env`, `test/setup.ts` usa `postgres://postula:postula@localhost:5432/postula`.
+
+Por seguridad, `test/setup.ts` aborta si `DATABASE_URL` no apunta a un host local. En un CI con una base efímera remota hay que definir `ALLOW_REMOTE_TEST_DB=1` de forma explícita.
 
 ---
 
@@ -752,9 +796,14 @@ Variables configuradas en Render:
 |---|---|
 | `NODE_ENV` | `production` |
 | `DATABASE_URL` | Cadena pooled de Neon con `sslmode=require`. |
+| `ALLOW_DEMO_CLEANUP` | `0` en la API. El servicio de cron de limpieza define `1` en su propio entorno. |
 | `JWT_SECRET` | Secreto de producción, distinto al local. |
 
 Render inyecta `PORT` automáticamente. La aplicación escucha en `0.0.0.0` para que el proxy de Render pueda alcanzarla.
+
+`CORS_ORIGINS` queda pendiente: se configurará con el dominio del sitio cuando la web esté levantada. Hasta entonces, en producción solo funcionan las peticiones sin `Origin` (curl, health checks); `http://localhost:4321` se permite únicamente en desarrollo.
+
+El deploy publica en `/openapi.json` la versión de `package.json`. El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me` y la `1.2.0` añade paginación de subrecursos y eventos, rate limit de escrituras y limpieza demo. Hace falta un redespliegue para reflejar la versión actual en producción.
 
 ### Neon
 
@@ -792,11 +841,13 @@ DATABASE_URL="postgresql://...@ep-xxx.../neondb?sslmode=require" \
 | `POST` | `/auth/register` | Registrar un usuario. |
 | `POST` | `/auth/login` | Iniciar sesión y obtener un JWT. |
 | `GET` | `/me` | Obtener el perfil del usuario autenticado. |
+| `DELETE` | `/me` | Eliminar la cuenta y todos sus datos en cascada. |
 | `GET` | `/applications` | Listar postulaciones con filtros y paginación. |
 | `POST` | `/applications` | Crear una postulación y su evento inicial. |
-| `GET` | `/applications/:id` | Detalle de la postulación con su historial. |
+| `GET` | `/applications/:id` | Detalle de la postulación con sus 100 eventos más recientes. |
 | `PATCH` | `/applications/:id` | Actualizar campos (no `estado`). |
 | `PATCH` | `/applications/:id/estado` | Cambiar estado y registrar el evento. |
+| `GET` | `/applications/:id/events` | Historial de estados paginado. |
 | `DELETE` | `/applications/:id` | Eliminar la postulación. |
 | `GET` | `/applications/:id/contacts` | Listar contactos de la postulación. |
 | `POST` | `/applications/:id/contacts` | Crear un contacto. |
@@ -868,13 +919,17 @@ La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará d
 - Las contraseñas se guardan con **bcrypt** (`bcryptjs`, coste 12), nunca en texto plano. La contraseña original nunca se devuelve en las respuestas.
 - La autenticación usa **JWT HS256** firmado con `JWT_SECRET`, con expiración de 7 días. El payload solo contiene el `sub` (UUID del usuario), no datos sensibles.
 - El login responde con el mismo error para correo inexistente y contraseña incorrecta, para no revelar qué cuentas existen.
-- La API ya expone auth por HTTP; no debe usarse para almacenar datos reales hasta cerrar el CRUD.
+- `DELETE /me` borra la cuenta y, por las claves foráneas en cascada, sus postulaciones, contactos, entrevistas e historial. El JWT deja de ser útil aunque no haya expirado.
+- El registro está abierto: cualquiera puede crear una cuenta. Las cuentas de demo deben usar `@demo.postula.local` y se limpian con `npm run db:cleanup`; no guardes datos sensibles de terceros.
+- `requireAuth` comprueba que la cuenta siga existiendo. Un JWT de una cuenta borrada ya no sirve aunque no haya expirado: todas las rutas protegidas responden `401`.
+- Las escrituras autenticadas están limitadas a 200 por usuario cada 15 minutos; el resto de lecturas no consumen ese cupo.
+- Los logs no guardan la query string ni los campos internos de PostgreSQL (`detail`, `hint`, `constraint`).
 - Las consultas de postulaciones filtran por `user_id`; un recurso de otro usuario responde `404` para no revelar su existencia.
 - PostgreSQL local se publica solo en `127.0.0.1`, no en toda la red.
 - La conexión a Neon en producción usa TLS (`sslmode=require`).
-- `/auth` limita a 20 intentos por IP cada 15 minutos, `/public/stats` a 60 por minuto y la API aplica cabeceras de Helmet.
+- `/auth` limita a 20 intentos por IP cada 15 minutos, `/public/stats` a 60 por minuto, las escrituras autenticadas a 200 por usuario cada 15 minutos y la API aplica cabeceras de Helmet.
 - CORS usa una allowlist explícita (`CORS_ORIGINS`), nunca `*` con credenciales. Las peticiones sin `Origin` (curl, health checks) se permiten porque no hay navegador que las bloquee.
-- El seed demo está bloqueado en producción y contra hosts remotos; no existe una bandera para forzarlo.
+- El seed demo está bloqueado en producción y contra hosts remotos; no existe una bandera para forzarlo. La limpieza demo exige `ALLOW_DEMO_CLEANUP=1` en producción y un host local en desarrollo.
 - Los logs de `pino` redactan `authorization`, `cookie` y `set-cookie`, y no registran cuerpos de petición.
 - La documentación (`/docs`, `/openapi.json`) es pública. La CSP se relaja solo en `/docs` para permitir los estilos y el script de arranque de Swagger UI; el resto de la API conserva la política estricta.
 - La importación por URL deberá validar esquema y host, bloquear direcciones internas/privadas, aplicar timeouts y limitar el tamaño de respuesta para reducir riesgos de SSRF.
@@ -965,7 +1020,7 @@ La suite de integración necesita PostgreSQL. Levanta el contenedor (`docker com
 | Semana 3 | Completada | Contactos y entrevistas con ownership en dos niveles, validación de fechas y tests. |
 | Semana 4 | Completada | Estadísticas privadas, agregados públicos con caché y tests. |
 | Semana 5 | Completada | Swagger/OpenAPI, seed demo, CORS, logging, README final y tag `v1.0.0`. |
-| Semana 6 | Pendiente | Sitio web con Astro. |
+| Semana 6 | Siguiente | Sitio web con Astro en repo separado (`chaggy-dev`) con la demo de Postula. |
 | Semana 7 | Pendiente | Refactor y mejoras de TypeScript. |
 | Semana 8 | Pendiente | Uso real, retroalimentación y ajustes. |
 | Semana 9 | Pendiente | Aplicar + iterar; bitácora de aprendizaje. |

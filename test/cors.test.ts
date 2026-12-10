@@ -70,6 +70,10 @@ describe('CORS', () => {
       .set('Origin', DENIED_ORIGIN)
       .set('Access-Control-Request-Method', 'PATCH');
 
+    // `cors` no corta el preflight cuando el origen no está permitido: la
+    // petición sigue su curso y muere en `requireAuth`. El navegador la
+    // bloquea igual porque no llega ninguna cabecera CORS.
+    expect(response.status).toBe(401);
     expect(response.headers['access-control-allow-origin']).toBeUndefined();
   });
 

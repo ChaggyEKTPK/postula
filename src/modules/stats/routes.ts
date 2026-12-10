@@ -29,11 +29,10 @@ statsRouter.get('/', async (req, res) => {
 export const publicStatsRouter = Router();
 
 publicStatsRouter.get('/', async (_req, res) => {
-  res.set(
-    'Cache-Control',
-    'public, max-age=60, stale-while-revalidate=300',
-  );
-
   const stats = await getPublicStats();
+
+  // Solo se cachea una respuesta correcta. Si la consulta falla, el error debe
+  // llegar al cliente sin quedar guardado 60 segundos en cachés intermedias.
+  res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
   res.json(stats);
 });

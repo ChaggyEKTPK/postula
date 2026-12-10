@@ -1,5 +1,9 @@
 import { pool } from '../../db/pool.js';
 import { BadRequestError, NotFoundError } from '../../lib/errors.js';
+import { ensureApplicationOwned } from '../../lib/ownership.js';
+import { decodeCursor, encodeCursor } from '../../lib/pagination.js';
+import type { PaginationQuery } from '../../lib/pagination.js';
+import { buildUpdateSet } from '../../lib/sql.js';
 import type {
   CreateInterviewInput,
   UpdateInterviewInput,
@@ -15,6 +19,16 @@ import type {
 const COLUMNS = `id, application_id, etapa, fecha, modalidad, entrevistador,
   notas, resultado, created_at, updated_at`;
 
+/** Columnas editables por `PATCH .../interviews/:interviewId` (allowlist). */
+const UPDATE_COLUMNS = [
+  'etapa',
+  'fecha',
+  'modalidad',
+  'entrevistador',
+  'notas',
+  'resultado',
+] as const;
+
 export type Interview = {
   id: string;
   application_id: string;
@@ -28,36 +42,54 @@ export type Interview = {
   updated_at: Date;
 };
 
-async function ensureApplicationOwned(
-  userId: string,
-  applicationId: string,
-): Promise<void> {
-  const result = await pool.query(
-    'SELECT 1 FROM applications WHERE id = $1 AND user_id = $2',
-    [applicationId, userId],
-  );
-
-  if (result.rowCount === 0) {
-    throw new NotFoundError('Postulación no encontrada');
-  }
-}
+export type ListInterviewsResult = {
+  interviews: Interview[];
+  nextCursor: string | null;
+};
 
 /** Lista las entrevistas ordenadas por fecha: las próximas primero. */
 export async function listInterviews(
   userId: string,
   applicationId: string,
-): Promise<Interview[]> {
+  query: PaginationQuery,
+): Promise<ListInterviewsResult> {
   await ensureApplicationOwned(userId, applicationId);
+
+  const params: unknown[] = [applicationId];
+  let cursorCondition = '';
+
+  if (query.cursor) {
+    const cursor = decodeCursor(query.cursor);
+
+    params.push(cursor.value);
+    const fecha = `$${params.length}`;
+    params.push(cursor.id);
+    const id = `$${params.length}`;
+
+    cursorCondition = `AND (date_trunc('milliseconds', fecha), id) > (${fecha}::timestamptz, ${id}::uuid)`;
+  }
+
+  params.push(query.limit + 1);
+  const limit = `$${params.length}`;
 
   const result = await pool.query<Interview>(
     `SELECT ${COLUMNS}
      FROM interviews
-     WHERE application_id = $1
-     ORDER BY fecha ASC, id ASC`,
-    [applicationId],
+     WHERE application_id = $1 ${cursorCondition}
+     ORDER BY date_trunc('milliseconds', fecha) ASC, id ASC
+     LIMIT ${limit}`,
+    params,
   );
 
-  return result.rows;
+  const hasMore = result.rows.length > query.limit;
+  const interviews = hasMore ? result.rows.slice(0, query.limit) : result.rows;
+  const last = interviews.at(-1);
+
+  return {
+    interviews,
+    nextCursor:
+      hasMore && last ? encodeCursor(last.fecha, last.id) : null,
+  };
 }
 
 /** Crea la entrevista comprobando el ownership en la misma consulta. */
@@ -103,19 +135,17 @@ export async function updateInterview(
   interviewId: string,
   input: UpdateInterviewInput,
 ): Promise<Interview> {
-  const fields: string[] = [];
   const params: unknown[] = [interviewId, applicationId];
 
-  for (const [key, value] of Object.entries(input)) {
-    if (value === undefined) {
-      continue;
-    }
+  const { assignments, values } = buildUpdateSet(
+    input,
+    UPDATE_COLUMNS,
+    params.length + 1,
+  );
 
-    params.push(value);
-    fields.push(`${key} = $${params.length}`);
-  }
+  params.push(...values);
 
-  if (fields.length === 0) {
+  if (assignments.length === 0) {
     throw new BadRequestError('Envía al menos un campo para actualizar');
   }
 
@@ -124,7 +154,7 @@ export async function updateInterview(
 
   const result = await pool.query<Interview>(
     `UPDATE interviews
-     SET ${fields.join(', ')}
+     SET ${assignments.join(', ')}
      WHERE id = $1
        AND application_id = $2
        AND EXISTS (

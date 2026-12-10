@@ -2,6 +2,7 @@ import { pool } from '../../db/pool.js';
 import { ConflictError, UnauthorizedError } from '../../lib/errors.js';
 import { signToken } from '../../lib/jwt.js';
 import { hashPassword, verifyPassword } from '../../lib/password.js';
+import { isUniqueViolation } from '../../lib/pg-errors.js';
 import type { LoginInput, RegisterInput } from './schemas.js';
 
 /**
@@ -34,21 +35,6 @@ type UserWithPassword = PublicUser & {
  */
 const DUMMY_PASSWORD_HASH =
   '$2b$12$IU5uaToSB7GkFXiKXyV26uA.UCQQV4PJzlTQx5hkER7ckaONvIA1i';
-
-/**
- * PostgreSQL usa el código 23505 para violaciones de unicidad.
- *
- * Se comprueba a mano en vez de mirar el mensaje porque el texto cambia según
- * el idioma/configuración del servidor.
- */
-function isUniqueViolation(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    error.code === '23505'
-  );
-}
 
 /**
  * Registra un usuario.
@@ -123,6 +109,24 @@ export async function loginUser(
       created_at: user.created_at,
     },
   };
+}
+
+/**
+ * Elimina la cuenta y, en cascada, todo lo que cuelga de ella.
+ *
+ * Las claves foráneas de `applications`, `contacts`, `interviews` y
+ * `application_events` usan `ON DELETE CASCADE`, así que un solo `DELETE`
+ * limpia el usuario completo dentro de la transacción implícita de Postgres.
+ *
+ * No se pide la contraseña: el JWT ya identifica al dueño. Si la cuenta ya no
+ * existe, se responde 401 para que el cliente descarte la sesión.
+ */
+export async function deleteUser(id: string): Promise<void> {
+  const result = await pool.query('DELETE FROM users WHERE id = $1', [id]);
+
+  if (result.rowCount === 0) {
+    throw new UnauthorizedError('Sesión inválida');
+  }
 }
 
 /**

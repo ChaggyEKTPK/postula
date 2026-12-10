@@ -1,8 +1,8 @@
 import type { PoolClient } from 'pg';
-import { env } from '../config/env.js';
 import { hashPassword } from '../lib/password.js';
 import { ESTADOS } from '../modules/applications/schemas.js';
 import { pool } from './pool.js';
+import { assertLocalDatabase } from './safety.js';
 
 /**
  * Datos demo para desarrollo.
@@ -371,8 +371,6 @@ const INTERVIEWS: InterviewSeed[] = [
   },
 ];
 
-const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
-
 /**
  * Bloquea el seed fuera de una base local.
  *
@@ -381,19 +379,7 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
  * puede recibir datos demo.
  */
 function assertSafeTarget(): void {
-  if (env.NODE_ENV === 'production') {
-    throw new Error(
-      'El seed está bloqueado en producción. Usa datos reales o una migración.',
-    );
-  }
-
-  const { hostname } = new URL(env.DATABASE_URL);
-
-  if (!LOCAL_HOSTS.has(hostname)) {
-    throw new Error(
-      `El seed solo se permite contra una base local. Host actual: ${hostname}`,
-    );
-  }
+  assertLocalDatabase('El seed');
 }
 
 async function insertApplication(

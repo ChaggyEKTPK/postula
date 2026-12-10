@@ -1,6 +1,12 @@
 import { Router, type Request } from 'express';
 import { getAuthenticatedUserId } from '../../middleware/auth.js';
-import { validateBody, validateParams } from '../../middleware/validate.js';
+import {
+  validateBody,
+  validateParams,
+  validateQuery,
+} from '../../middleware/validate.js';
+import { paginationQuerySchema } from '../../lib/pagination.js';
+import type { PaginationQuery } from '../../lib/pagination.js';
 import {
   applicationParamsSchema,
   createInterviewSchema,
@@ -35,13 +41,15 @@ function getInterviewId(req: Request): string {
 interviewsRouter.get(
   '/',
   validateParams(applicationParamsSchema),
+  validateQuery(paginationQuerySchema),
   async (req, res) => {
-    const interviews = await listInterviews(
+    const result = await listInterviews(
       getAuthenticatedUserId(req),
       getApplicationId(req),
+      res.locals.query as PaginationQuery,
     );
 
-    res.json({ interviews });
+    res.json(result);
   },
 );
 

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { requireAuth, getAuthenticatedUserId } from '../../middleware/auth.js';
+import { limitWrites } from '../../middleware/rate-limit.js';
 import { validateBody } from '../../middleware/validate.js';
 import {
   loginSchema,
@@ -7,7 +8,7 @@ import {
   type LoginInput,
   type RegisterInput,
 } from './schemas.js';
-import { getUserById, loginUser, registerUser } from './service.js';
+import { deleteUser, getUserById, loginUser, registerUser } from './service.js';
 
 /**
  * Rutas HTTP de autenticación.
@@ -46,3 +47,14 @@ meRouter.get('/me', requireAuth, async (req, res) => {
   const user = await getUserById(getAuthenticatedUserId(req));
   res.json({ user });
 });
+
+// DELETE /me -> 204. Borra la cuenta y sus datos en cascada.
+meRouter.delete(
+  '/me',
+  requireAuth,
+  limitWrites,
+  async (req, res) => {
+    await deleteUser(getAuthenticatedUserId(req));
+    res.status(204).end();
+  },
+);
