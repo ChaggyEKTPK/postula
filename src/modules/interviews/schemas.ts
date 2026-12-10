@@ -58,11 +58,19 @@ const camposBase = {
   notas: notasSchema,
 };
 
+/**
+ * Cuerpo de alta de entrevista: `etapa` y `fecha` obligatorias.
+ * `resultado` nace en `'pendiente'` si no se indica.
+ */
 export const createInterviewSchema = z.strictObject({
   ...camposBase,
   resultado: resultadoEntrevistaSchema.default('pendiente'),
 });
 
+/**
+ * Cuerpo de edición: mismos campos, todos opcionales, con al menos uno
+ * presente (mismo criterio que el PATCH de contactos y postulaciones).
+ */
 export const updateInterviewSchema = z
   .strictObject({
     ...camposBase,

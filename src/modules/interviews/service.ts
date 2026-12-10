@@ -47,7 +47,13 @@ export type ListInterviewsResult = {
   nextCursor: string | null;
 };
 
-/** Lista las entrevistas ordenadas por fecha: las próximas primero. */
+/**
+ * Lista las entrevistas ordenadas por fecha ascendente: las próximas primero.
+ *
+ * Paginación keyset por (`fecha`, `id`) con cursor opaco; primero se
+ * verifica el ownership de la postulación (404 si es ajena), igual que en
+ * el listado de contactos.
+ */
 export async function listInterviews(
   userId: string,
   applicationId: string,
@@ -92,7 +98,14 @@ export async function listInterviews(
   };
 }
 
-/** Crea la entrevista comprobando el ownership en la misma consulta. */
+/**
+ * Crea una entrevista comprobando el ownership en la misma consulta.
+ *
+ * El `INSERT ... SELECT ... WHERE EXISTS` solo inserta si la postulación
+ * pertenece al usuario; si no, no crea nada (404). Crear una entrevista
+ * NO cambia el estado de la postulación: eso es explícito con
+ * `PATCH /applications/:id/estado`.
+ */
 export async function createInterview(
   userId: string,
   applicationId: string,
@@ -128,7 +141,13 @@ export async function createInterview(
   return interview;
 }
 
-/** Actualiza campos editables; el ownership se comprueba en el mismo `UPDATE`. */
+/**
+ * Actualiza los campos editables enviados de una entrevista (al menos uno).
+ *
+ * El `UPDATE ... WHERE EXISTS` comprueba el ownership de la postulación en
+ * la misma consulta. Cambiar la `fecha` aquí no modifica el estado de la
+ * postulación: el estado solo cambia con `PATCH /applications/:id/estado`.
+ */
 export async function updateInterview(
   userId: string,
   applicationId: string,
@@ -174,7 +193,12 @@ export async function updateInterview(
   return interview;
 }
 
-/** Borra la entrevista del usuario. */
+/**
+ * Borra una entrevista de una postulación del usuario.
+ *
+ * El ownership se comprueba en el mismo `DELETE` con `WHERE EXISTS`; si no
+ * borró ninguna fila (no existe o es ajena), lanza 404 sin filtrar el motivo.
+ */
 export async function deleteInterview(
   userId: string,
   applicationId: string,

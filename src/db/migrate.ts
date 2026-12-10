@@ -38,6 +38,14 @@ type AppliedRow = {
   applied_at: Date;
 };
 
+/**
+ * Huella SHA-256 del contenido exacto del archivo `.sql`.
+ *
+ * Se guarda en `schema_migrations` al aplicar y se recompara en cada
+ * corrida: si el archivo cambió después de aplicarse, el runner aborta en
+ * vez de continuar, porque normalmente significa que se editó una migración
+ * ya aplicada.
+ */
 function sha256(content: string): string {
   return createHash('sha256').update(content).digest('hex');
 }
@@ -55,6 +63,12 @@ async function loadMigrations(): Promise<MigrationFile[]> {
   );
 }
 
+/**
+ * Crea la tabla de control `schema_migrations` si todavía no existe.
+ *
+ * Es idempotente (`IF NOT EXISTS`): puede llamarse en cada corrida sin
+ * alterar las filas ya registradas.
+ */
 async function ensureControlTable(client: Client): Promise<void> {
   await client.query(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -65,6 +79,12 @@ async function ensureControlTable(client: Client): Promise<void> {
   `);
 }
 
+/**
+ * Lee las migraciones ya aplicadas y las devuelve indexadas por nombre.
+ *
+ * El `Map` permite contrastar cada archivo del disco contra lo aplicado
+ * (checksum incluido) sin volver a consultar la base dentro del bucle.
+ */
 async function fetchApplied(client: Client): Promise<Map<string, AppliedRow>> {
   const result = await client.query<AppliedRow>(
     'SELECT name, checksum, applied_at FROM schema_migrations ORDER BY name',
@@ -73,6 +93,13 @@ async function fetchApplied(client: Client): Promise<Map<string, AppliedRow>> {
   return new Map(result.rows.map((row) => [row.name, row]));
 }
 
+/**
+ * Modo `--status`: imprime cada migración como aplicada o pendiente.
+ *
+ * Si el checksum guardado no coincide con el archivo actual, lo marca con
+ * ⚠: ese archivo cambió después de aplicarse y conviene investigar antes
+ * de ejecutar nada más.
+ */
 async function printStatus(
   migrations: MigrationFile[],
   applied: Map<string, AppliedRow>,
@@ -94,6 +121,14 @@ async function printStatus(
   }
 }
 
+/**
+ * Modo `--baseline`: marca todas las migraciones como aplicadas SIN
+ * ejecutarlas.
+ *
+ * Solo tiene sentido en una base que ya tiene el esquema creado por fuera
+ * (por ejemplo, si aplicaste 001 y 002 a mano). El `ON CONFLICT DO NOTHING`
+ * hace que reejecutarlo no duplique filas ni rompa.
+ */
 async function baseline(
   client: Client,
   migrations: MigrationFile[],
@@ -109,6 +144,14 @@ async function baseline(
   }
 }
 
+/**
+ * Aplica las migraciones que faltan, en orden, y devuelve cuántas aplicó.
+ *
+ * Cada archivo se ejecuta en su propia transacción junto con su fila en
+ * `schema_migrations`: si el SQL falla, no queda ni el esquema a medias ni
+ * el registro. Si una migración ya aplicada cambió de contenido respecto
+ * al checksum guardado, aborta con error en vez de continuar.
+ */
 async function applyPending(
   client: Client,
   migrations: MigrationFile[],
@@ -152,6 +195,14 @@ async function applyPending(
   return appliedCount;
 }
 
+/**
+ * Punto de entrada del CLI (`npm run db:migrate`).
+ *
+ * Modos según el argumento: sin bandera aplica las pendientes, `--status`
+ * solo informa y `--baseline` marca sin ejecutar. Antes de tocar la base
+ * exige la conexión directa (sin `-pooler`) y toma un advisory lock para
+ * que dos deploys simultáneos no ejecuten migraciones a la vez.
+ */
 async function main(): Promise<void> {
   const args = new Set(process.argv.slice(2));
 

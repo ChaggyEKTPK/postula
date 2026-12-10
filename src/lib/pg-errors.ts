@@ -6,8 +6,15 @@ import { BadRequestError } from './errors.js';
  * El texto cambia con el idioma del servidor; el `code` SQLSTATE es estable.
  */
 
+/** Forma mínima de un error de PostgreSQL: solo nos importa su código SQLSTATE. */
 export type PgError = { code: string };
 
+/**
+ * Type guard: confirma que el valor desconocido es un error de PostgreSQL
+ * con un código de texto, para poder comparar contra el SQLSTATE (23505,
+ * 23514...) sin depender del mensaje, que cambia según el idioma del
+ * servidor.
+ */
 export function isPgError(error: unknown): error is PgError {
   return (
     typeof error === 'object' &&

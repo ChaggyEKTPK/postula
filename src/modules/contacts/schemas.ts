@@ -54,8 +54,14 @@ const camposBase = {
   notas: notasSchema,
 };
 
+/** Cuerpo de alta de contacto: `nombre` obligatorio, el resto opcional. */
 export const createContactSchema = z.strictObject(camposBase);
 
+/**
+ * Cuerpo de edición: mismos campos, todos opcionales.
+ * El `refine` final exige al menos un campo presente para no aceptar
+ * parches vacíos.
+ */
 export const updateContactSchema = z
   .strictObject(camposBase)
   .partial()

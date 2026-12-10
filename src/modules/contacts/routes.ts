@@ -30,10 +30,12 @@ import {
  */
 export const contactsRouter = Router({ mergeParams: true });
 
+/** Lee el `:id` de la postulación desde los parámetros ya validados por Zod. */
 function getApplicationId(req: Request): string {
   return (req.params as { id: string }).id;
 }
 
+/** Lee el `:contactId` del contacto desde los parámetros ya validados por Zod. */
 function getContactId(req: Request): string {
   return (req.params as { contactId: string }).contactId;
 }

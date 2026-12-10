@@ -93,15 +93,21 @@ function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
 }
 
+/**
+ * Contenido de un cursor de postulaciones ya decodificado: la fecha de
+ * creación de la última fila de la página y su id (desempate del orden).
+ */
 type CursorPayload = {
   created_at: string;
   id: string;
 };
 
+/** Adapta una postulación al cursor opaco compartido de `pagination.ts`. */
 function encodeApplicationCursor(application: Application): string {
   return encodeCursor(application.created_at, application.id);
 }
 
+/** Recupera `created_at` e `id` desde el cursor opaco, ya validados por `decodeCursor`. */
 function decodeApplicationCursor(raw: string): CursorPayload {
   const { value, id } = decodeCursor(raw);
 
@@ -251,7 +257,15 @@ export async function listApplications(
   };
 }
 
-/** Detalle con historial de estados, ordenado del más antiguo al más reciente. */
+/**
+ * Detalle de una postulación con su historial de estados, del más antiguo
+ * al más reciente.
+ *
+ * El historial viene acotado a los 100 eventos más recientes
+ * (`DETAIL_EVENTS_LIMIT`): el detalle no debe crecer sin límite si alguien
+ * cambia el estado muchas veces. Para el historial completo existe
+ * `GET /applications/:id/events`, paginado.
+ */
 export async function getApplicationById(
   userId: string,
   id: string,

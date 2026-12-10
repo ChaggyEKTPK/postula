@@ -74,11 +74,25 @@ export type PublicStats = {
   actualizado_en: string;
 };
 
-/** Cociente redondeado a 3 decimales; 0 si no hay base para evitar NaN. */
+/**
+ * Cociente `parte/base` redondeado a 3 decimales, para las tasas de
+ * conversión de `getStats`.
+ *
+ * Si `base` es 0 devuelve 0 en vez de NaN: un usuario nuevo sin
+ * postulaciones debe ver una tasa en 0, no un valor imposible.
+ */
 function tasa(parte: number, base: number): number {
   return base === 0 ? 0 : Math.round((parte / base) * 1000) / 1000;
 }
 
+/**
+ * Estadísticas privadas del usuario autenticado: conteos por estado, tasas
+ * de conversión, serie mensual, totales de contactos/entrevistas y el
+ * promedio de días entre guardar una postulación y aplicar a ella.
+ *
+ * Todo se filtra por `userId`: ningún agregado incluye datos de otros
+ * usuarios.
+ */
 export async function getStats(userId: string): Promise<Stats> {
   const [
     applications,
@@ -235,7 +249,13 @@ export async function getStats(userId: string): Promise<Stats> {
   };
 }
 
-/** Agregados globales sin datos personales, para el sitio público. */
+/**
+ * Agregados globales sin datos personales, para el sitio público.
+ *
+ * Solo devuelve conteos (postulaciones, entrevistas, ofertas y empresas
+ * distintas) y la marca de tiempo de la consulta; nunca nombres, correos
+ * ni textos de usuario.
+ */
 export async function getPublicStats(): Promise<PublicStats> {
   const result = await pool.query<Omit<PublicStats, 'actualizado_en'>>(
     `SELECT

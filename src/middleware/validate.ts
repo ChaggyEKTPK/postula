@@ -10,7 +10,13 @@ import { BadRequestError } from '../lib/errors.js';
  * en un 400 uniforme.
  */
 
-/** Valida `req.body` y lo reemplaza por el dato ya parseado y tipado. */
+/**
+ * Valida `req.body` contra el esquema y lo reemplaza por el dato ya
+ * parseado, tipado y con defaults aplicados (trim, vacíos a `null`, etc.).
+ *
+ * Si no cumple, lanza `BadRequestError` con el detalle aplanado de Zod
+ * para que el middleware de errores responda un 400 uniforme.
+ */
 export function validateBody(schema: z.ZodType): RequestHandler {
   return (req, _res, next) => {
     const result = schema.safeParse(req.body);
@@ -24,7 +30,12 @@ export function validateBody(schema: z.ZodType): RequestHandler {
   };
 }
 
-/** Valida parámetros de ruta, por ejemplo `:id` como UUID. */
+/**
+ * Valida los parámetros de ruta (por ejemplo `:id` como UUID) contra el
+ * esquema y deja el resultado tipado en `req.params`.
+ *
+ * Un id mal formado responde 400 aquí, antes de llegar a la consulta SQL.
+ */
 export function validateParams(schema: z.ZodType): RequestHandler {
   return (req, _res, next) => {
     const result = schema.safeParse(req.params);

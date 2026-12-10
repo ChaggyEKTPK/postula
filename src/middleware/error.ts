@@ -8,6 +8,12 @@ import { AppError } from '../lib/errors.js';
  */
 type HttpError = Error & { status: number };
 
+/**
+ * Reconoce los errores 4xx que generan `express.json()` / body-parser (JSON
+ * malformado = 400, cuerpo demasiado grande = 413, charset no soportado =
+ * 415). No son `AppError`, pero sí son errores del cliente y el manejador
+ * central los traduce a JSON legible en vez de responder 500.
+ */
 function isHttpClientError(error: unknown): error is HttpError {
   return (
     error instanceof Error &&

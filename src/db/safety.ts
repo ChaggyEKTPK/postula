@@ -10,6 +10,12 @@ import { env } from '../config/env.js';
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
+/**
+ * Exige que el host de `DATABASE_URL` sea local (`localhost`/loopback).
+ *
+ * Es la mitad "host" de las guardas de scripts; la otra mitad (el entorno)
+ * la decide cada función exportada de este módulo.
+ */
 function assertLocalHost(action: string): void {
   const { hostname } = new URL(env.DATABASE_URL);
 
@@ -20,6 +26,13 @@ function assertLocalHost(action: string): void {
   }
 }
 
+/**
+ * Guarda del seed: bloqueada en producción y contra hosts no locales.
+ *
+ * Se comprueban dos cosas independientes a propósito: un `.env` de
+ * desarrollo apuntando a Neon tampoco puede recibir datos demo, porque el
+ * host no es local aunque `NODE_ENV` no sea `production`.
+ */
 export function assertLocalDatabase(action: string): void {
   if (env.NODE_ENV === 'production') {
     throw new Error(`${action} está bloqueado en producción.`);

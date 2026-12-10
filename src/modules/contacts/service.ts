@@ -40,7 +40,14 @@ export type ListContactsResult = {
   nextCursor: string | null;
 };
 
-/** Lista los contactos de una postulación del usuario, del más antiguo al más nuevo. */
+/**
+ * Lista los contactos de una postulación del usuario, del más antiguo al más nuevo.
+ *
+ * Paginación keyset con cursor opaco (`limit`/`cursor`): se pide una fila
+ * de más para saber si hay página siguiente y `nextCursor` es `null` en la
+ * última. Primero se verifica el ownership de la postulación (404 si es
+ * ajena), aunque la lista fuera a salir vacía.
+ */
 export async function listContacts(
   userId: string,
   applicationId: string,
@@ -125,7 +132,13 @@ export async function createContact(
   return contact;
 }
 
-/** Actualiza campos editables; el ownership se comprueba en el mismo `UPDATE`. */
+/**
+ * Actualiza los campos editables enviados de un contacto (al menos uno).
+ *
+ * El `UPDATE ... WHERE EXISTS` comprueba el ownership de la postulación en
+ * la misma consulta: si el contacto no existe o es ajeno, no actualiza
+ * nada y responde 404 sin filtrar el motivo.
+ */
 export async function updateContact(
   userId: string,
   applicationId: string,
@@ -171,7 +184,12 @@ export async function updateContact(
   return contact;
 }
 
-/** Borra el contacto del usuario. */
+/**
+ * Borra un contacto de una postulación del usuario.
+ *
+ * El ownership se comprueba en el mismo `DELETE` con `WHERE EXISTS`; si no
+ * borró ninguna fila (no existe o es ajeno), lanza 404 sin filtrar el motivo.
+ */
 export async function deleteContact(
   userId: string,
   applicationId: string,

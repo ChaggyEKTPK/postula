@@ -125,6 +125,9 @@ const httpLogger = pinoHttp({
       return { type: name, message, stack, code };
     },
   },
+  // Nivel por severidad de la respuesta: error del servidor (o excepción)
+  // -> `error`; errores del cliente (4xx) -> `warn`; el resto -> `info`,
+  // para que los logs de Render no se llenen de ruido normal al nivel alto.
   customLogLevel(_req, res, error) {
     if (error || res.statusCode >= 500) {
       return 'error';

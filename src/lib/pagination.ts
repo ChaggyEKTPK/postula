@@ -16,7 +16,11 @@ export const paginationQuerySchema = z.object({
 
 export type PaginationQuery = z.infer<typeof paginationQuerySchema>;
 
-/** Serializa el valor de orden y el id de la última fila de una página. */
+/**
+ * Serializa el valor de orden y el id de la última fila de una página en el
+ * cursor opaco que viaja en `nextCursor` y vuelve como `?cursor=`
+ * (base64url de JSON, ver la cabecera del módulo).
+ */
 export function encodeCursor(value: Date | string, id: string): string {
   const sortValue = value instanceof Date ? value.toISOString() : String(value);
 
@@ -25,7 +29,14 @@ export function encodeCursor(value: Date | string, id: string): string {
   ).toString('base64url');
 }
 
-/** Decodifica y valida un cursor; cualquier formato raro responde 400. */
+/**
+ * Decodifica y valida un cursor opaco; cualquier formato raro responde 400.
+ *
+ * `idKind` distingue los cursores cuyo desempate es un UUID (postulaciones,
+ * contactos, entrevistas) de los de id `bigint` (eventos, serializados como
+ * cadena numérica). La fecha debe ser un ISO 8601 válido y el id debe tener
+ * la forma esperada para su tipo.
+ */
 export function decodeCursor(
   raw: string,
   idKind: 'uuid' | 'bigint' = 'uuid',

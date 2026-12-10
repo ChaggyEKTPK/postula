@@ -29,10 +29,12 @@ import {
  */
 export const interviewsRouter = Router({ mergeParams: true });
 
+/** Lee el `:id` de la postulación desde los parámetros ya validados por Zod. */
 function getApplicationId(req: Request): string {
   return (req.params as { id: string }).id;
 }
 
+/** Lee el `:interviewId` de la entrevista desde los parámetros ya validados por Zod. */
 function getInterviewId(req: Request): string {
   return (req.params as { interviewId: string }).interviewId;
 }

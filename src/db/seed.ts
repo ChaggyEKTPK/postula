@@ -382,6 +382,15 @@ function assertSafeTarget(): void {
   assertLocalDatabase('El seed');
 }
 
+/**
+ * Inserta una postulación del seed junto con todo su historial de eventos,
+ * dentro de la transacción que ya abrió `seedDemo`.
+ *
+ * Las fechas se derivan de `daysAgo`/`daysAfter` con enteros que PostgreSQL
+ * resta de `now()`: así el seed genera datos históricos (días hasta aplicar,
+ * serie mensual) coherentes sin depender de la fecha en que se ejecuta.
+ * Devuelve el id de la postulación creada.
+ */
 async function insertApplication(
   client: PoolClient,
   userId: string,
@@ -458,6 +467,14 @@ async function insertApplication(
   return applicationId;
 }
 
+/**
+ * Carga los datos demo de forma idempotente.
+ *
+ * Crea (o reutiliza conservando su id) la cuenta demo y reemplaza solo sus
+ * postulaciones y datos dependientes, todo dentro de una transacción
+ * serializada con advisory lock: dos ejecuciones simultáneas no duplican
+ * datos. Las guardas de `assertSafeTarget` impiden correrlo fuera de local.
+ */
 export async function seedDemo(
   options: SeedOptions = {},
 ): Promise<SeedResult> {
