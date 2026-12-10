@@ -94,6 +94,10 @@ Se revisarán al planear la v1.1 o la demo pública del sitio.
 
 ## Arquitectura
 
+![Diagrama de arquitectura de Postula API](docs/assets/postula-architecture.svg)
+
+*Vista de producción: cliente, guardas HTTP y módulos de la API en Render, Neon PostgreSQL y la limpieza diaria de cuentas demo con GitHub Actions. El detalle del esquema de datos está en [Base de datos](#base-de-datos) y la estructura de archivos, a continuación.*
+
 ```text
 Cliente HTTP (curl, navegador, frontend)
                 │
