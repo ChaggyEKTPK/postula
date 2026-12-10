@@ -1,0 +1,132 @@
+# ============================================================
+# Limpieza diaria de cuentas demo (GitHub Actions)
+# ============================================================
+# Qué hace: ejecuta `npm run db:cleanup` una vez al día contra
+# Neon para borrar las cuentas efímeras de la demo pública
+# (@demo.postula.local) que superan la retención (7 días).
+# El borrado es en cascada: también elimina sus postulaciones,
+# contactos, entrevistas y eventos.
+#
+# Seguridad:
+# - Las credenciales viven en GitHub Secrets (nunca en el código).
+# - En producción el script exige ALLOW_DEMO_CLEANUP=1; sin esa
+#   marca se niega a borrar.
+# - El disparo manual nace en modo dry-run (solo lista, no borra).
+# ============================================================
+
+# Nombre visible del workflow en la pestaña "Actions" de GitHub.
+name: Demo cleanup
+
+# --- Disparadores: cuándo se ejecuta este workflow ---
+on:
+  # Programado: se ejecuta solo, sin intervención humana.
+  # Formato cron: minuto hora día-del-mes mes día-de-la-semana (UTC).
+  # '0 3 * * *' = todos los días a las 03:00 UTC.
+  schedule:
+    - cron: '0 3 * * *'
+
+  # Manual: botón "Run workflow" en la pestaña Actions
+  # (o `gh workflow run demo-cleanup.yml`).
+  workflow_dispatch:
+    inputs:
+      # Interruptor de simulación que elige quién dispara a mano.
+      dry_run:
+        description: 'Solo listar las cuentas que se borrarían, sin borrar (true) o borrar de verdad (false)'
+        type: boolean # Casilla de verificación en la UI de GitHub.
+        default: true # Por seguridad, lo manual siempre empieza simulando.
+        required: false
+
+# --- Permisos mínimos del token automático (GITHUB_TOKEN) ---
+# Solo lectura del contenido del repo: este workflow no escribe
+# commits, comentarios ni releases.
+permissions:
+  contents: read
+
+# --- Concurrencia ---
+# Si se dispara una corrida mientras otra sigue en curso, la nueva
+# espera en cola en vez de ejecutarse en paralelo (cancel-in-progress:
+# false = nunca canceles la que ya va corriendo). Así dos limpiezas
+# jamás se enciman sobre la misma base.
+concurrency:
+  group: demo-cleanup
+  cancel-in-progress: false
+
+jobs:
+  # Único trabajo del workflow: correr el script de limpieza.
+  cleanup:
+    # Nombre visible del job en la UI de Actions.
+    name: Borrar cuentas demo vencidas
+
+    # Máquina virtual limpia de GitHub (Ubuntu) que se crea,
+    # ejecuta los pasos y se destruye al terminar.
+    runs-on: ubuntu-latest
+
+    # Tope de seguridad: si algo se cuelga, GitHub corta el job
+    # a los 10 minutos en vez de consumir minutos de Actions.
+    timeout-minutes: 10
+
+    steps:
+      # Paso 1 — Descargar el código del repo en la máquina virtual.
+      # Sin esto no existen package.json ni el script de limpieza.
+      - uses: actions/checkout@v4
+
+      # Paso 2 — Instalar Node.js 22 (el mismo rango que pide el
+      # proyecto: engines >=22.9) y activar la caché de npm para
+      # que las siguientes corridas instalen más rápido.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # Paso 3 — Instalar dependencias EXACTAS del lockfile.
+      # `npm ci` no actualiza versiones: reproduce lo que está
+      # fijado en package-lock.json.
+      # `--include=dev` es obligatorio aquí: el script corre con
+      # tsx, que es devDependency, y en un entorno "production"
+      # npm podría omitir las dependencias de desarrollo.
+      - name: 'Instalar dependencias (incluye dev: tsx)'
+        run: npm ci --include=dev
+
+      # Paso 4 — Ejecutar la limpieza contra Neon.
+      # Las variables de env se definen SOLO en este paso (no en
+      # todo el job) para que la instalación del paso 3 no se vea
+      # afectada por NODE_ENV=production.
+      - name: Limpiar cuentas demo
+        env:
+          # Activa la ruta de producción de nuestras guardas:
+          # con este valor, el script solo borra si además existe
+          # ALLOW_DEMO_CLEANUP='1' (abajo).
+          NODE_ENV: production
+
+          # Autorización explícita del borrado en producción.
+          # Sin este '1' el script responde "está bloqueada en
+          # producción" y no toca nada. En el servicio web de
+          # Render esta misma variable vale '0' a propósito.
+          ALLOW_DEMO_CLEANUP: '1'
+
+          # Cadena pooled de Neon (host con -pooler), guardada como
+          # secret del repo: DEMO_CLEANUP_DATABASE_URL.
+          DATABASE_URL: ${{ secrets.DEMO_CLEANUP_DATABASE_URL }}
+
+          # Secreto de firma de la app, guardado como secret del
+          # repo: JWT_SECRET. La limpieza no firma tokens, pero el
+          # esquema de entorno lo exige al arrancar el proceso;
+          # sin él, el job termina antes de limpiar (falla segura).
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+
+          # Modo simulación, calculado por GitHub:
+          # - Disparo manual con la casilla dry_run activada -> "true".
+          # - Disparo manual con la casilla desactivada -> "false".
+          # - Disparo programado (schedule) -> "false" (limpieza real).
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+        # Shell mínimo: la bandera --dry-run solo cambia entre
+        # listar (simulación) y ejecutar el DELETE real.
+        run: |
+          # Si DRY_RUN es true: solo se listan las cuentas demo
+          # vencidas, sin borrar ninguna.
+          if [ "$DRY_RUN" = "true" ]; then
+            npm run db:cleanup -- --dry-run
+          # Si no: se ejecuta el borrado real (retención de 7 días).
+          else
+            npm run db:cleanup
+          fi
