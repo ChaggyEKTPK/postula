@@ -3,7 +3,7 @@ import {
   getAuthenticatedUserId,
   requireAuth,
 } from '../../middleware/auth.js';
-import { getPublicStats, getStats } from './service.js';
+import { getPublicCounter, getPublicStats, getStats } from './service.js';
 
 /**
  * Estadísticas privadas del usuario autenticado.
@@ -35,4 +35,19 @@ publicStatsRouter.get('/', async (_req, res) => {
   // llegar al cliente sin quedar guardado 60 segundos en cachés intermedias.
   res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
   res.json(stats);
+});
+
+/**
+ * Contador público para el marcador de la home del portafolio.
+ *
+ * Devuelve solo el número de postulaciones. Igual que las estadísticas
+ * públicas, se cachea 60 segundos y nunca expone datos personales.
+ */
+export const publicCounterRouter = Router();
+
+publicCounterRouter.get('/', async (_req, res) => {
+  const counter = await getPublicCounter();
+
+  res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+  res.json(counter);
 });

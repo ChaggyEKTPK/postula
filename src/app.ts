@@ -12,7 +12,11 @@ import { logger } from './lib/logger.js';
 import { errorHandler } from './middleware/error.js';
 import { applicationsRouter } from './modules/applications/routes.js';
 import { authRouter, meRouter } from './modules/auth/routes.js';
-import { publicStatsRouter, statsRouter } from './modules/stats/routes.js';
+import {
+  publicCounterRouter,
+  publicStatsRouter,
+  statsRouter,
+} from './modules/stats/routes.js';
 
 /**
  * App de Express, separada de `server.ts` a propósito.
@@ -255,6 +259,7 @@ app.use('/applications', applicationsRouter);
 // Estadísticas privadas y agregados públicos sin datos personales.
 app.use('/stats', statsRouter);
 app.use('/public/stats', publicStatsLimiter, publicStatsRouter);
+app.use('/public/counter', publicStatsLimiter, publicCounterRouter);
 
 // Documentación interactiva y especificación descargable. Son públicas y se
 // montan antes del 404 para que no las capture la ruta comodín.

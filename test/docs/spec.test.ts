@@ -120,6 +120,7 @@ const EXPECTED_OPERATIONS = [
   'DELETE /applications/{id}/interviews/{interviewId}',
   'GET /stats',
   'GET /public/stats',
+  'GET /public/counter',
 ].sort();
 
 const PUBLIC_OPERATIONS = new Set([
@@ -129,6 +130,7 @@ const PUBLIC_OPERATIONS = new Set([
   'POST /auth/register',
   'POST /auth/login',
   'GET /public/stats',
+  'GET /public/counter',
 ]);
 
 describe('especificación OpenAPI', () => {

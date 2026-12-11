@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Postula API
-  version: 1.2.0
+  version: 1.3.0
   description: |
     API REST para registrar y dar seguimiento a postulaciones de empleo:
     empresas, puestos, estados, contactos, entrevistas y estadísticas.
@@ -769,6 +769,44 @@ paths:
                 ofertas: 1
                 empresas: 6
                 actualizado_en: '2026-12-07T12:00:00.000Z'
+        '429':
+          description: Se superaron las 60 peticiones por IP en un minuto.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Demasiadas solicitudes. Intenta de nuevo más tarde.
+  /public/counter:
+    get:
+      tags: [Estadísticas]
+      summary: Contador público de postulaciones
+      description: |
+        Total de postulaciones para el marcador público de la home. Sin
+        configuración devuelve la suma de todas las cuentas; con
+        `COUNTER_USER_EMAIL` en el servidor, solo el de esa cuenta. Nunca
+        expone correo ni datos personales. Se puede cachear 60 segundos.
+
+        Limitado a 60 peticiones por IP cada minuto.
+      operationId: getPublicCounter
+      security: []
+      responses:
+        '200':
+          description: Total de postulaciones.
+          headers:
+            Cache-Control:
+              description: Caché pública de 60 segundos con revalidación.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [postulaciones]
+                properties:
+                  postulaciones:
+                    type: integer
+                    example: 12
         '429':
           description: Se superaron las 60 peticiones por IP en un minuto.
           content:

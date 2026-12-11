@@ -109,6 +109,14 @@ const envSchema = z
     // Solo lo lee `npm run db:demo-interview` (script del dueño, fuera de
     // Render): en producción debe valer '1' para generar la cuenta demo.
     ALLOW_DEMO_ACCOUNT_SEED: z.enum(['0', '1']).default('0'),
+    // Correo (solo en el servidor) cuya cuenta alimenta el contador público
+    // de la home. Opcional: sin él, el contador suma todas las cuentas.
+    // Nunca se expone en la respuesta: el endpoint solo devuelve el número.
+    COUNTER_USER_EMAIL: z
+      .string()
+      .email('COUNTER_USER_EMAIL debe ser un correo válido')
+      .transform((value) => value.trim().toLowerCase())
+      .optional(),
     JWT_SECRET: z
       .string()
       .min(32, 'JWT_SECRET debe tener al menos 32 caracteres')

@@ -1,3 +1,4 @@
+import { env } from '../../config/env.js';
 import { pool } from '../../db/pool.js';
 import { ESTADOS, MODALIDADES } from '../applications/schemas.js';
 
@@ -266,4 +267,35 @@ export async function getPublicStats(): Promise<PublicStats> {
   );
 
   return { ...result.rows[0]!, actualizado_en: new Date().toISOString() };
+}
+
+/**
+ * Total para el contador público de la home (marcador tipo «puntuación»).
+ *
+ * Si el servidor tiene `COUNTER_USER_EMAIL`, cuenta solo las postulaciones
+ * de esa cuenta; si no, suma todas. Solo se devuelve el número: nunca el
+ * correo ni ningún dato personal.
+ */
+export async function getPublicCounter(
+  // Por defecto se usa la cuenta fijada en el servidor (COUNTER_USER_EMAIL);
+  // el parámetro existe para poder probar el filtro sin recargar el proceso.
+  userEmail: string | null = env.COUNTER_USER_EMAIL ?? null,
+): Promise<{ postulaciones: number }> {
+  if (userEmail) {
+    const result = await pool.query<{ postulaciones: number }>(
+      `SELECT COUNT(*)::int AS postulaciones
+         FROM applications AS a
+         JOIN users AS u ON u.id = a.user_id
+        WHERE lower(u.email) = $1`,
+      [userEmail],
+    );
+
+    return { postulaciones: result.rows[0]!.postulaciones };
+  }
+
+  const result = await pool.query<{ postulaciones: number }>(
+    'SELECT COUNT(*)::int AS postulaciones FROM applications',
+  );
+
+  return { postulaciones: result.rows[0]!.postulaciones };
 }
