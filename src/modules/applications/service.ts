@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg';
 import { pool } from '../../db/pool.js';
 import { withTransaction } from '../../db/transaction.js';
 import { DEMO_MAX_APPLICATIONS, isDemoUser } from '../../lib/demo.js';
@@ -26,7 +27,13 @@ import type {
 /** Columnas que se devuelven por HTTP (sin `user_id`). */
 const COLUMNS = `id, empresa, puesto, url, modalidad, ubicacion,
   salario_min, salario_max, moneda, estado, fuente, notas,
-  aplicado_en, created_at, updated_at`;
+  aplicado_en, job_posting_id, created_at, updated_at`;
+
+/**
+ * Columnas públicas de una postulación, para reutilizarlas en consultas de
+ * otros módulos (la conversión de vacantes busca por `job_posting_id`).
+ */
+export const APPLICATION_COLUMNS = COLUMNS;
 
 /** Columnas editables por `PATCH /applications/:id` (allowlist del SQL). */
 const UPDATE_COLUMNS = [
@@ -57,6 +64,7 @@ export type Application = {
   fuente: string | null;
   notas: string | null;
   aplicado_en: string | null;
+  job_posting_id: string | null;
   created_at: Date;
   updated_at: Date;
 };
@@ -116,6 +124,83 @@ function decodeApplicationCursor(raw: string): CursorPayload {
 }
 
 /**
+ * Inserta una postulación y su evento inicial dentro de una transacción.
+ *
+ * Lo usan el alta normal (`createApplication`, que abre su propia
+ * transacción) y la conversión de vacantes importadas (que llega con la
+ * transacción abierta para bloquear el borrador). El tope demo se cuenta
+ * aquí dentro para que dos altas simultáneas no se cuelen sobre el máximo.
+ * Si el estado inicial es `aplicado` y no se envió `aplicado_en`, la base
+ * pone la fecha actual (`CURRENT_DATE`).
+ */
+export async function createApplicationRecord(
+  client: PoolClient,
+  userId: string,
+  input: CreateApplicationInput,
+  jobPostingId: string | null = null,
+): Promise<Application> {
+  if (await isDemoUser(userId)) {
+    const count = await client.query<{ total: number }>(
+      'SELECT COUNT(*)::int AS total FROM applications WHERE user_id = $1',
+      [userId],
+    );
+
+    if (count.rows[0]!.total >= DEMO_MAX_APPLICATIONS) {
+      throw new ForbiddenError(
+        `La cuenta demo alcanzó el máximo de ${DEMO_MAX_APPLICATIONS} postulaciones`,
+      );
+    }
+  }
+
+  const result = await client.query<Application>(
+    `INSERT INTO applications (
+       user_id, empresa, puesto, url, modalidad, ubicacion,
+       salario_min, salario_max, moneda, estado, fuente, notas, aplicado_en,
+       job_posting_id
+     )
+     VALUES (
+       $1, $2, $3, $4, $5, $6,
+       $7, $8, $9, $10, $11, $12,
+       COALESCE($13, CASE WHEN $10 = 'aplicado' THEN CURRENT_DATE END),
+       $14
+     )
+     RETURNING ${COLUMNS}`,
+    [
+      userId,
+      input.empresa,
+      input.puesto,
+      input.url ?? null,
+      input.modalidad ?? null,
+      input.ubicacion ?? null,
+      input.salario_min ?? null,
+      input.salario_max ?? null,
+      input.moneda,
+      input.estado,
+      input.fuente ?? null,
+      input.notas ?? null,
+      input.aplicado_en ?? null,
+      jobPostingId,
+    ],
+  );
+
+  const application = result.rows[0];
+
+  if (!application) {
+    throw new Error('No se pudo crear la postulación');
+  }
+
+  await client.query(
+    `INSERT INTO application_events (
+       application_id, estado_anterior, estado_nuevo
+     )
+     VALUES ($1, NULL, $2)`,
+    [application.id, application.estado],
+  );
+
+  return application;
+}
+
+/**
  * Crea una postulación y su evento inicial en la misma transacción.
  *
  * Si el estado inicial es `aplicado` y no se envió `aplicado_en`, la base pone
@@ -126,66 +211,9 @@ export async function createApplication(
   input: CreateApplicationInput,
 ): Promise<Application> {
   try {
-    return await withTransaction(async (client) => {
-      // Tope de la cuenta demo: se cuenta dentro de la transacción para que
-      // dos altas simultáneas no se cuelen sobre el máximo a la vez.
-      if (await isDemoUser(userId)) {
-        const count = await client.query<{ total: number }>(
-          'SELECT COUNT(*)::int AS total FROM applications WHERE user_id = $1',
-          [userId],
-        );
-
-        if (count.rows[0]!.total >= DEMO_MAX_APPLICATIONS) {
-          throw new ForbiddenError(
-            `La cuenta demo alcanzó el máximo de ${DEMO_MAX_APPLICATIONS} postulaciones`,
-          );
-        }
-      }
-
-      const result = await client.query<Application>(
-        `INSERT INTO applications (
-           user_id, empresa, puesto, url, modalidad, ubicacion,
-           salario_min, salario_max, moneda, estado, fuente, notas, aplicado_en
-         )
-         VALUES (
-           $1, $2, $3, $4, $5, $6,
-           $7, $8, $9, $10, $11, $12,
-           COALESCE($13, CASE WHEN $10 = 'aplicado' THEN CURRENT_DATE END)
-         )
-         RETURNING ${COLUMNS}`,
-        [
-          userId,
-          input.empresa,
-          input.puesto,
-          input.url ?? null,
-          input.modalidad ?? null,
-          input.ubicacion ?? null,
-          input.salario_min ?? null,
-          input.salario_max ?? null,
-          input.moneda,
-          input.estado,
-          input.fuente ?? null,
-          input.notas ?? null,
-          input.aplicado_en ?? null,
-        ],
-      );
-
-      const application = result.rows[0];
-
-      if (!application) {
-        throw new Error('No se pudo crear la postulación');
-      }
-
-      await client.query(
-        `INSERT INTO application_events (
-           application_id, estado_anterior, estado_nuevo
-         )
-         VALUES ($1, NULL, $2)`,
-        [application.id, application.estado],
-      );
-
-      return application;
-    });
+    return await withTransaction(async (client) =>
+      createApplicationRecord(client, userId, input),
+    );
   } catch (error) {
     rethrowCheckViolation(
       error,

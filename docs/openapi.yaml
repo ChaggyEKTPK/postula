@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Postula API
-  version: 1.4.0
+  version: 1.5.0
   description: |
     API REST para registrar y dar seguimiento a postulaciones de empleo:
     empresas, puestos, estados, contactos, entrevistas y estadísticas.
@@ -721,6 +721,7 @@ paths:
                   currency: MXN
                   posted_at: '2026-12-01T00:00:00.000Z'
                   origin: json-ld
+                  converted_at: null
                   created_at: '2026-12-11T12:00:00.000Z'
                   updated_at: '2026-12-11T12:00:00.000Z'
         '400':
@@ -738,11 +739,47 @@ paths:
       tags: [Vacantes]
       summary: Listar vacantes importadas
       description: |
-        Borradores importados del usuario, del más reciente al más antiguo.
-        La paginación es keyset: envía `nextCursor` en `cursor` para obtener
-        la página siguiente.
+        Borradores importados del usuario, del más reciente al más antiguo,
+        con filtros opcionales. La paginación es keyset: envía `nextCursor`
+        en `cursor` para obtener la página siguiente.
       operationId: listJobPostings
       parameters:
+        - name: q
+          in: query
+          description: Texto libre buscado en título, empresa y descripción.
+          schema:
+            type: string
+            maxLength: 200
+        - name: empresa
+          in: query
+          description: Búsqueda parcial por empresa.
+          schema:
+            type: string
+            maxLength: 200
+        - name: modalidad
+          in: query
+          description: Filtra por modalidad detectada al importar.
+          schema:
+            type: string
+            enum: [remoto, hibrido, presencial]
+        - name: ubicacion
+          in: query
+          description: Búsqueda parcial por ubicación.
+          schema:
+            type: string
+            maxLength: 200
+        - name: desde
+          in: query
+          description: Fecha mínima de importación (`YYYY-MM-DD`).
+          schema:
+            type: string
+            format: date
+        - name: hasta
+          in: query
+          description: Fecha máxima de importación (`YYYY-MM-DD`).
+          schema:
+            type: string
+            format: date
         - $ref: '#/components/parameters/PaginationLimit'
         - $ref: '#/components/parameters/PaginationCursor'
       responses:
@@ -772,6 +809,58 @@ paths:
                 $ref: '#/components/schemas/JobPostingResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /job-postings/{id}/applications:
+    parameters:
+      - $ref: '#/components/parameters/JobPostingId'
+    post:
+      tags: [Vacantes]
+      summary: Convertir una vacante en postulación
+      description: |
+        Crea la postulación desde el borrador importado (título→puesto,
+        empresa, URL final de la vacante, modalidad, ubicación, salario) con
+        estado inicial `guardada` y su evento de historial. Si el borrador
+        no trae empresa, se usa el host de la URL. Convertir dos veces no
+        duplica: la segunda respuesta es `200` con la misma postulación.
+      operationId: convertJobPosting
+      responses:
+        '200':
+          description: El borrador ya estaba convertido; se devuelve la postulación existente.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationResponse'
+        '201':
+          description: Postulación creada desde el borrador.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationResponse'
+              example:
+                application:
+                  id: 33333333-3333-4333-8333-333333333333
+                  empresa: Acme
+                  puesto: Backend Developer
+                  url: https://empleos.example.com/vacantes/123
+                  modalidad: remoto
+                  ubicacion: CDMX
+                  salario_min: 40000
+                  salario_max: 60000
+                  moneda: MXN
+                  estado: guardada
+                  fuente: Importada por URL
+                  notas: Buscamos backend con Node.
+                  aplicado_en: null
+                  job_posting_id: 22222222-2222-4222-8222-222222222222
+                  created_at: '2026-12-11T12:00:00.000Z'
+                  updated_at: '2026-12-11T12:00:00.000Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /stats:
@@ -1180,6 +1269,7 @@ components:
         - fuente
         - notas
         - aplicado_en
+        - job_posting_id
         - created_at
         - updated_at
       additionalProperties: false
@@ -1226,6 +1316,10 @@ components:
         aplicado_en:
           type: [string, 'null']
           format: date
+        job_posting_id:
+          type: [string, 'null']
+          format: uuid
+          description: Borrador importado del que nació esta postulación, o `null` si se creó a mano.
         created_at:
           type: string
           format: date-time
@@ -1858,6 +1952,7 @@ components:
         - currency
         - posted_at
         - origin
+        - converted_at
         - created_at
         - updated_at
       additionalProperties: false
@@ -1911,6 +2006,10 @@ components:
           type: string
           enum: [json-ld, open-graph]
           description: Fuente de datos usada al extraer la vacante.
+        converted_at:
+          type: [string, 'null']
+          format: date-time
+          description: Cuándo se convirtió en postulación, o `null` si sigue siendo borrador.
         created_at:
           type: string
           format: date-time

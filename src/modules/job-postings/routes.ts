@@ -9,14 +9,15 @@ import {
   validateParams,
   validateQuery,
 } from '../../middleware/validate.js';
-import { paginationQuerySchema } from '../../lib/pagination.js';
-import type { PaginationQuery } from '../../lib/pagination.js';
 import {
   importJobPostingSchema,
   jobPostingParamsSchema,
+  listJobPostingsQuerySchema,
   type ImportJobPostingInput,
+  type ListJobPostingsQuery,
 } from './schemas.js';
 import {
+  convertJobPosting,
   getJobPosting,
   importJobPosting,
   listJobPostings,
@@ -56,14 +57,14 @@ jobPostingsRouter.post(
   },
 );
 
-// GET /job-postings?limit=&cursor= -> borradores del usuario, recientes primero.
+// GET /job-postings?q=&empresa=&modalidad=&... -> borradores con filtros.
 jobPostingsRouter.get(
   '/',
-  validateQuery(paginationQuerySchema),
+  validateQuery(listJobPostingsQuerySchema),
   async (req, res) => {
     const result = await listJobPostings(
       getAuthenticatedUserId(req),
-      res.locals.query as PaginationQuery,
+      res.locals.query as ListJobPostingsQuery,
     );
 
     res.json(result);
@@ -81,5 +82,20 @@ jobPostingsRouter.get(
     );
 
     res.json({ jobPosting });
+  },
+);
+
+// POST /job-postings/:id/applications -> convierte el borrador en postulación.
+// 201 la primera vez; 200 con la misma postulación si ya se había convertido.
+jobPostingsRouter.post(
+  '/:id/applications',
+  validateParams(jobPostingParamsSchema),
+  async (req, res) => {
+    const { application, created } = await convertJobPosting(
+      getAuthenticatedUserId(req),
+      getJobPostingId(req),
+    );
+
+    res.status(created ? 201 : 200).json({ application });
   },
 );

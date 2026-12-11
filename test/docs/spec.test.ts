@@ -121,6 +121,7 @@ const EXPECTED_OPERATIONS = [
   'POST /job-postings/import-url',
   'GET /job-postings',
   'GET /job-postings/{id}',
+  'POST /job-postings/{id}/applications',
   'GET /stats',
   'GET /public/stats',
   'GET /public/counter',

@@ -1,4 +1,5 @@
 import { pool } from '../../db/pool.js';
+import { withTransaction } from '../../db/transaction.js';
 import {
   DEMO_MAX_JOB_POSTINGS,
   isDemoUser,
@@ -9,7 +10,13 @@ import {
   UnprocessableError,
 } from '../../lib/errors.js';
 import { decodeCursor, encodeCursor } from '../../lib/pagination.js';
-import type { PaginationQuery } from '../../lib/pagination.js';
+import { rethrowCheckViolation } from '../../lib/pg-errors.js';
+import {
+  APPLICATION_COLUMNS,
+  createApplicationRecord,
+} from '../applications/service.js';
+import type { Application } from '../applications/service.js';
+import type { ListJobPostingsQuery } from './schemas.js';
 import { fetchPublicHtml, normalizeUrl } from './fetch.js';
 import type { JobPostingModality } from './parse.js';
 import { parseJobPosting } from './parse.js';
@@ -18,14 +25,28 @@ import { parseJobPosting } from './parse.js';
  * Lógica de negocio de vacantes importadas.
  *
  * Una `job_posting` es un borrador del usuario: se importa desde una URL
- * pública, se guarda tal como vino y en la Fase 2 podrá convertirse en
- * postulación. El ownership es directo (`user_id` en la misma tabla) y
- * cualquier id ajeno responde 404, igual que si no existiera.
+ * pública, se guarda tal como vino y puede convertirse en postulación
+ * (`convertJobPosting`). El ownership es directo (`user_id` en la misma
+ * tabla) y cualquier id ajeno responde 404, igual que si no existiera.
  */
 
 const COLUMNS = `id, user_id, url, final_url, title, company, location,
   modality, employment_type, description, salary_min, salary_max, currency,
-  posted_at, origin, created_at, updated_at`;
+  posted_at, origin, converted_at, created_at, updated_at`;
+
+/** `%` y `_` son comodines de ILIKE; si el usuario los escribe, son literales. */
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
+/** Host de una URL sin `www.`, para la empresa cuando el borrador no la trae. */
+function hostnameOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '') || 'Sin empresa';
+  } catch {
+    return 'Sin empresa';
+  }
+}
 
 export type JobPosting = {
   id: string;
@@ -43,6 +64,7 @@ export type JobPosting = {
   currency: string | null;
   posted_at: Date | null;
   origin: 'json-ld' | 'open-graph';
+  converted_at: Date | null;
   created_at: Date;
   updated_at: Date;
 };
@@ -167,17 +189,138 @@ export async function getJobPosting(
 }
 
 /**
- * Lista los borradores del usuario, del más reciente al más antiguo.
+ * Convierte un borrador en postulación, una sola vez.
  *
- * Paginación keyset descendente (`limit`/`cursor`), igual que el listado de
- * postulaciones: una fila de más para saber si hay página siguiente.
+ * Todo ocurre en una transacción con el borrador bloqueado (`FOR UPDATE`):
+ * si ya existe una postulación con este `job_posting_id`, se devuelve esa
+ * (`created: false`, la ruta responde 200) en vez de duplicarla; el índice
+ * único parcial de la migración 005 es la segunda barrera. La primera
+ * conversión crea la postulación con `createApplicationRecord` (misma
+ * creación y evento inicial que el alta manual, incluido el tope demo),
+ * copia los campos extraídos y guarda en `applications.url` la URL final
+ * de la vacante para poder volver a ella. Si el borrador no trae empresa,
+ * se usa el host de la URL. Al terminar marca `converted_at`.
+ */
+export async function convertJobPosting(
+  userId: string,
+  jobPostingId: string,
+): Promise<{ application: Application; created: boolean }> {
+  try {
+    return await withTransaction(async (client) => {
+      const found = await client.query<JobPosting>(
+        `SELECT ${COLUMNS}
+         FROM job_postings
+         WHERE id = $1 AND user_id = $2
+         FOR UPDATE`,
+        [jobPostingId, userId],
+      );
+
+      const posting = found.rows[0];
+
+      if (!posting) {
+        throw new NotFoundError('Vacante no encontrada');
+      }
+
+      const existing = await client.query<Application>(
+        `SELECT ${APPLICATION_COLUMNS}
+         FROM applications
+         WHERE job_posting_id = $1 AND user_id = $2`,
+        [posting.id, userId],
+      );
+
+      if (existing.rows[0]) {
+        if (!posting.converted_at) {
+          await client.query(
+            'UPDATE job_postings SET converted_at = now() WHERE id = $1',
+            [posting.id],
+          );
+        }
+
+        return { application: existing.rows[0], created: false };
+      }
+
+      const sourceUrl = posting.final_url ?? posting.url;
+
+      const application = await createApplicationRecord(
+        client,
+        userId,
+        {
+          empresa: (posting.company ?? hostnameOf(sourceUrl)).slice(0, 200),
+          puesto: posting.title.slice(0, 200),
+          url: sourceUrl.slice(0, 2048),
+          modalidad: posting.modality,
+          ubicacion: posting.location?.slice(0, 200) ?? null,
+          salario_min: posting.salary_min,
+          salario_max: posting.salary_max,
+          moneda: posting.currency ?? 'MXN',
+          estado: 'guardada',
+          fuente: 'Importada por URL',
+          notas: posting.description?.slice(0, 5000) ?? null,
+          aplicado_en: null,
+        },
+        posting.id,
+      );
+
+      await client.query(
+        'UPDATE job_postings SET converted_at = now() WHERE id = $1',
+        [posting.id],
+      );
+
+      return { application, created: true };
+    });
+  } catch (error) {
+    rethrowCheckViolation(error, 'Datos inválidos para la postulación');
+  }
+}
+
+/**
+ * Lista los borradores del usuario con filtros, del más reciente al más
+ * antiguo.
+ *
+ * Filtros parciales con `ILIKE` escapado (`q` busca en título, empresa y
+ * descripción) y paginación keyset descendente (`limit`/`cursor`), igual
+ * que el listado de postulaciones: una fila de más para saber si hay
+ * página siguiente sin ejecutar un `COUNT`.
  */
 export async function listJobPostings(
   userId: string,
-  query: PaginationQuery,
+  query: ListJobPostingsQuery,
 ): Promise<ListJobPostingsResult> {
+  const conditions = ['user_id = $1'];
   const params: unknown[] = [userId];
-  let cursorCondition = '';
+
+  if (query.q) {
+    params.push(`%${escapeLike(query.q)}%`);
+    const placeholder = `$${params.length}`;
+    conditions.push(
+      `(title ILIKE ${placeholder} ESCAPE '\\' OR company ILIKE ${placeholder} ESCAPE '\\' OR description ILIKE ${placeholder} ESCAPE '\\')`,
+    );
+  }
+
+  if (query.empresa) {
+    params.push(`%${escapeLike(query.empresa)}%`);
+    conditions.push(`company ILIKE $${params.length} ESCAPE '\\'`);
+  }
+
+  if (query.modalidad) {
+    params.push(query.modalidad);
+    conditions.push(`modality = $${params.length}`);
+  }
+
+  if (query.ubicacion) {
+    params.push(`%${escapeLike(query.ubicacion)}%`);
+    conditions.push(`location ILIKE $${params.length} ESCAPE '\\'`);
+  }
+
+  if (query.desde) {
+    params.push(query.desde);
+    conditions.push(`created_at >= $${params.length}::date`);
+  }
+
+  if (query.hasta) {
+    params.push(query.hasta);
+    conditions.push(`created_at < ($${params.length}::date + 1)`);
+  }
 
   if (query.cursor) {
     const cursor = decodeCursor(query.cursor);
@@ -187,7 +330,9 @@ export async function listJobPostings(
     params.push(cursor.id);
     const id = `$${params.length}`;
 
-    cursorCondition = `AND (date_trunc('milliseconds', created_at), id) < (${createdAt}::timestamptz, ${id}::uuid)`;
+    conditions.push(
+      `(date_trunc('milliseconds', created_at), id) < (${createdAt}::timestamptz, ${id}::uuid)`,
+    );
   }
 
   params.push(query.limit + 1);
@@ -196,7 +341,7 @@ export async function listJobPostings(
   const result = await pool.query<JobPosting>(
     `SELECT ${COLUMNS}
      FROM job_postings
-     WHERE user_id = $1 ${cursorCondition}
+     WHERE ${conditions.join(' AND ')}
      ORDER BY date_trunc('milliseconds', created_at) DESC, id DESC
      LIMIT ${limit}`,
     params,

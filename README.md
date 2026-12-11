@@ -7,7 +7,7 @@ API REST para registrar y dar seguimiento a postulaciones de empleo: empresas, p
 El objetivo es contar con una herramienta personal para organizar la búsqueda de trabajo y, al mismo tiempo, servir como proyecto de portafolio backend construido con TypeScript, Express y PostgreSQL.
 
 > **Última actualización:** 11 de diciembre de 2026.
-> **Versión del contrato:** 1.4.0 (consultable en `/openapi.json`).
+> **Versión del contrato:** 1.5.0 (consultable en `/openapi.json`).
 
 ---
 
@@ -54,6 +54,7 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - Migración `002_hardening.sql`: trigger de `updated_at`, email insensible a mayúsculas, índices y checks de integridad.
 - Migración `003_contacts_interviews.sql`: `updated_at` y triggers para contactos y entrevistas.
 - Migración `004_job_postings.sql`: tabla de vacantes importadas, con único `(user_id, url)` y trigger `updated_at`.
+- Migración `005_job_posting_conversion.sql`: vínculo `applications.job_posting_id` (índice único parcial) y `job_postings.converted_at`.
 - Tipos de Express para `req.user`.
 - Configuración de build y ejecución en producción.
 - Despliegue de la API en **Render** y base de datos administrada en **Neon**.
@@ -63,7 +64,7 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **Paginación keyset** por `(created_at, id)` y filtros por estado, empresa, fechas y texto.
 - **Contactos y entrevistas** anidados a cada postulación, con ownership en dos niveles, validación de fechas ISO 8601 y listados paginados.
 - **Historial paginado**: `GET /applications/:id/events`; el detalle incluye como máximo los 100 eventos más recientes.
-- **Vacantes importadas por URL** (`POST /job-postings/import-url`, post-v1 Fase 1): descarga anti-SSRF (solo http/https sin credenciales, DNS público obligatorio, redirects revalidados, timeout de 8 s y tope de 512 KB), extracción JSON-LD/OpenGraph y borrador persistido con reimportación idempotente. Listado paginado y detalle por id; las cuentas demo topan en 20 borradores.
+- **Vacantes importadas por URL** (`POST /job-postings/import-url`, post-v1 Fase 1): descarga anti-SSRF (solo http/https sin credenciales, DNS público obligatorio, redirects revalidados, timeout de 8 s y tope de 512 KB), extracción JSON-LD/OpenGraph y borrador persistido con reimportación idempotente. Listado paginado con filtros (`q`, `empresa`, `modalidad`, `ubicacion`, `desde`, `hasta`) y detalle por id. La Fase 2 (`1.5.0`) suma la conversión a postulación enlazada (`POST /job-postings/:id/applications`): copia los campos, usa el host como empresa de respaldo, guarda la URL final de la vacante y no duplica al convertir dos veces (`201` la primera, `200` después). Las cuentas demo topan en 20 borradores.
 - **Estadísticas**: resumen por estado y modalidad, tasas de conversión, entrevistas, contactos, serie de 6 meses y tiempo medio hasta aplicar. Incluye el contador público `GET /public/counter` para la home del portafolio (total global o solo de `COUNTER_USER_EMAIL` si está configurado; nunca expone correos).
 - **Documentación OpenAPI 3.1** en `docs/openapi.yaml`, Swagger UI en `/docs` y especificación descargable en `/openapi.json`.
 - **Seed demo idempotente** (`npm run db:seed`) con usuario, 12 postulaciones, contactos, entrevistas e historial coherente; bloqueado en producción y contra bases remotas.
@@ -72,12 +73,12 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **CORS con allowlist** configurable por `CORS_ORIGINS`, preflight con caché y `X-Request-Id` expuesto al frontend.
 - **Logs JSON con `pino`**, id de correlación por petición, redacción de credenciales, URL sin query string y errores sin campos internos de PostgreSQL.
 - **Rate limit** de `/auth` (20 intentos por IP cada 15 minutos), `/public/stats` (60 peticiones por IP cada minuto) y escrituras autenticadas (200 por usuario cada 15 minutos; 50 en cuentas demo).
-- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, vacantes importadas, documentación, seed, limpieza demo, cuenta demo de entrevistas, CORS, logging y rate limit con Vitest y Supertest (179 tests).
+- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, vacantes importadas, documentación, seed, limpieza demo, cuenta demo de entrevistas, CORS, logging y rate limit con Vitest y Supertest (186 tests).
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
 ### Todavía no implementado
 
-- Búsqueda con filtros y conversión a postulación de las vacantes importadas (post-v1 Fase 2), y postulación asistida (Fase 3).
+- Postulación asistida (post-v1, Fase 3).
 
 ### Fuera de alcance de la v1
 
@@ -479,7 +480,7 @@ La migración `004_job_postings.sql` (sin tocar las aplicadas) creó la tabla de
 |---|---|
 | `job_postings` | Borradores importados por URL: título, empresa, ubicación, modalidad, tipo de empleo, descripción, salario, moneda, fecha de publicación y origen del parseo. Único `(user_id, url)` para reimportar sin duplicar. |
 
-El vínculo entre `job_postings` y `applications` llegará en la Fase 2 (convertir borrador en postulación); hasta entonces son independientes: una vacante puede importarse sin postularse todavía. Para fases posteriores se evaluarán tablas como `job_searches` (preferencias de búsqueda), `profiles` (perfil para borradores) y `application_documents` (documentos de la postulación asistida).
+El vínculo vive en `applications.job_posting_id` (migración `005`): al convertir, la postulación guarda el borrador de origen y `job_postings.converted_at` registra cuándo ocurrió. Una vacante puede importarse y no convertirse nunca. Para fases posteriores se evaluarán tablas como `job_searches` (preferencias de búsqueda), `profiles` (perfil para borradores) y `application_documents` (documentos de la postulación asistida).
 
 ---
 
@@ -686,6 +687,7 @@ El listado ordena por `fecha` ascendente (las próximas primero) y acepta `limit
 | `POST` | `/job-postings/import-url` | `201` con `{ jobPosting }` al crear el borrador; `200` si la URL ya estaba importada. |
 | `GET` | `/job-postings` | `200` con `{ jobPostings, nextCursor }`. |
 | `GET` | `/job-postings/:id` | `200` con `{ jobPosting }`. |
+| `POST` | `/job-postings/:id/applications` | `201` con `{ application }` al convertir; `200` con la misma postulación si ya estaba convertida. |
 
 ```bash
 curl -X POST http://localhost:3000/job-postings/import-url \
@@ -696,7 +698,7 @@ curl -X POST http://localhost:3000/job-postings/import-url \
 
 El cuerpo solo acepta `{ "url": "..." }` (http/https, sin credenciales embebidas). La API descarga la página con guardas anti-SSRF —host con DNS público (nada de privadas, loopback, link-local ni sufijos internos), redirects revalidados con un máximo de 3, timeout de 8 segundos, tope de 512 KB y solo `text/html`— y extrae título, empresa, ubicación, modalidad, tipo de empleo, descripción, salario y fecha desde JSON-LD (`JobPosting`) o, si no existe, desde OpenGraph.
 
-Errores propios de la importación: `400` si la URL es inválida o apunta a un host interno, `422` si la página no entrega una vacante reconocible (por ejemplo, un portal que exige JavaScript), `502` si la descarga falla o el sitio responde error, y `403` en cuentas demo que ya tienen 20 borradores. Reimportar la misma URL actualiza el borrador en vez de duplicarlo. La búsqueda con filtros y la conversión a postulación llegan en la Fase 2.
+Errores propios de la importación: `400` si la URL es inválida o apunta a un host interno, `422` si la página no entrega una vacante reconocible (por ejemplo, un portal que exige JavaScript), `502` si la descarga falla o el sitio responde error, y `403` en cuentas demo que ya tienen 20 borradores. Reimportar la misma URL actualiza el borrador en vez de duplicarlo. El listado acepta además `q` (título, empresa y descripción), `empresa`, `modalidad`, `ubicacion`, `desde` y `hasta`. Convertir un borrador es `POST /job-postings/:id/applications` (sin cuerpo): copia título, empresa, ubicación, modalidad y salario —el host de la URL hace de empresa si el borrador no la trae—, guarda la URL final de la vacante en `url` para volver a ella, crea el evento inicial y marca `converted_at`. Un borrador ajeno o inexistente responde `404`; una cuenta demo sin cupo de postulaciones, `403`.
 
 ### Estadísticas
 
@@ -814,6 +816,7 @@ test/
   job-postings/
     parse.test.ts       extracción JSON-LD/OpenGraph, rangos privados y URLs
     import.test.ts      importación, redirects, guardas SSRF, 422/502 y ownership
+    convert.test.ts     filtros de búsqueda, conversión enlazada e idempotencia
   stats/
     routes.test.ts      conteos, tasas, serie mensual, aislamiento y endpoint público
   db/
@@ -860,7 +863,7 @@ Render inyecta `PORT` automáticamente. La aplicación escucha en `0.0.0.0` para
 
 `CORS_ORIGINS` está configurado con el origen público definitivo, `https://chaggy-dev.pages.dev`: la demo vive en `/proyectos/postula/demo/` de ese sitio y no se usará dominio propio. Las peticiones sin `Origin` (curl, health checks) se permiten igual; `http://localhost:4321` solo aplica en desarrollo.
 
-El deploy publica en `/openapi.json` la versión de `package.json` (hoy `1.4.0`, pendiente de desplegar al hacer push). El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me`, la `1.2.0` paginación de subrecursos y eventos, rate limit de escrituras, limpieza demo y la cuenta demo de entrevistas con topes, la `1.3.0` el contador público `/public/counter` y la `1.4.0` la importación de vacantes por URL (post-v1, Fase 1). Cada push a `main` redespliega automáticamente en Render, y la migración `004` debe aplicarse en Neon con la conexión directa antes de usar la ruta nueva.
+El deploy publica en `/openapi.json` la versión de `package.json` (hoy `1.5.0`, pendiente de desplegar al hacer push). El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me`, la `1.2.0` paginación de subrecursos y eventos, rate limit de escrituras, limpieza demo y la cuenta demo de entrevistas con topes, la `1.3.0` el contador público `/public/counter`, la `1.4.0` la importación de vacantes por URL (post-v1, Fase 1) y la `1.5.0` su búsqueda con filtros y conversión a postulación (Fase 2). Cada push a `main` redespliega automáticamente en Render, y las migraciones `004` y `005` deben aplicarse en Neon con la conexión directa antes de usar las rutas nuevas.
 
 ### Neon
 
@@ -921,14 +924,14 @@ DATABASE_URL="postgresql://...@ep-xxx.../neondb?sslmode=require" \
 
 ### Importación y búsqueda de vacantes (post-v1)
 
-La importación es **manual**: la persona pega el enlace de una vacante y la API guarda un borrador. No se hace scraping masivo ni se saltan términos de uso. La Fase 1 (importar) está implementada en la `1.4.0`; la búsqueda con filtros y la conversión a postulación son la Fase 2.
+La importación es **manual**: la persona pega el enlace de una vacante y la API guarda un borrador. No se hace scraping masivo ni se saltan términos de uso. La Fase 1 (importar) está implementada en la `1.4.0`; la búsqueda con filtros y la conversión a postulación, en la `1.5.0`.
 
 | Método | Ruta | Descripción |
 |---|---|---|
 | `POST` | `/job-postings/import-url` | Importar una vacante por URL y guardar el borrador. Implementado (Fase 1). |
-| `GET` | `/job-postings` | Listar borradores importados (paginado). Implementado (Fase 1); búsqueda con filtros prevista en la Fase 2. |
+| `GET` | `/job-postings` | Buscar y listar borradores importados con filtros. Implementado (Fases 1 y 2). |
 | `GET` | `/job-postings/:id` | Ver el detalle de una vacante importada. Implementado (Fase 1). |
-| `POST` | `/job-postings/:id/applications` | Crear una postulación vinculada a la vacante. Previsto (Fase 2). |
+| `POST` | `/job-postings/:id/applications` | Crear una postulación vinculada a la vacante. Implementado (Fase 2, `1.5.0`). |
 
 ### Postulación asistida (post-v1, no implementado)
 
@@ -951,7 +954,7 @@ La API prepara borradores y checklist; la persona revisa, edita, descarga y env�
 - `limit` (máximo 100)
 - `cursor` (paginación keyset)
 
-Para `GET /job-postings` (post-v1), los filtros previstos son: `q`, `empresa`, `modalidad`, `ubicacion`, `fuente`, `desde`, `limit` y `cursor`.
+Para `GET /job-postings`, los filtros implementados en la Fase 2 son: `q`, `empresa`, `modalidad`, `ubicacion`, `desde`, `hasta`, `limit` y `cursor`.
 
 ---
 
@@ -960,12 +963,12 @@ Para `GET /job-postings` (post-v1), los filtros previstos son: `q`, `empresa`, `
 La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará después de `v1.0.0`, sin cambiar el esquema actual ni retrasar el portafolio:
 
 1. **Importar vacantes por URL** — implementado en la `1.4.0`. La persona pega el enlace de una vacante; la API la descarga con guardas anti-SSRF, normaliza los datos (JSON-LD/OpenGraph) y guarda un borrador. Solo enlaces proporcionados por el usuario; nada de scraping masivo.
-2. **Buscar vacantes** — pendiente (Fase 2): búsqueda sobre vacantes importadas/guardadas y, si existe una API oficial, sobre esa fuente. Filtros por texto, empresa, modalidad, ubicación y fecha. No es una bolsa de trabajo ni un recolector indiscriminado.
+2. **Buscar vacantes** — implementado en la `1.5.0` sobre las vacantes importadas, con filtros por texto, empresa, modalidad, ubicación y fecha, más la conversión a postulación. Si existe una API oficial, esa fuente externa será una mejora posterior. No es una bolsa de trabajo ni un recolector indiscriminado.
 3. **Postulación asistida** — borradores de CV/carta, checklist de preguntas y documentos por postulación. La persona revisa, edita y envía manualmente.
 
 **Fuera de alcance:** envío automático a portales, scraping que viole términos de uso, login con credenciales de portales, CAPTCHA/2FA, almacenamiento de contraseñas de terceros y postulaciones masivas automáticas.
 
-**Orden seguido:** v1 cerrada (`1.3.0`) → Fase 1, importar vacante por URL (`1.4.0`) → Fase 2, buscar y convertir → Fase 3, postulación asistida.
+**Orden seguido:** v1 cerrada (`1.3.0`) → Fase 1, importar vacante por URL (`1.4.0`) → Fase 2, buscar y convertir (`1.5.0`) → Fase 3, postulación asistida.
 
 ---
 
