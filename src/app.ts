@@ -12,6 +12,7 @@ import { logger } from './lib/logger.js';
 import { errorHandler } from './middleware/error.js';
 import { applicationsRouter } from './modules/applications/routes.js';
 import { authRouter, meRouter } from './modules/auth/routes.js';
+import { jobPostingsRouter } from './modules/job-postings/routes.js';
 import {
   publicCounterRouter,
   publicStatsRouter,
@@ -255,6 +256,9 @@ app.use(meRouter);
 
 // CRUD de postulaciones; el router aplica `requireAuth` a todas sus rutas.
 app.use('/applications', applicationsRouter);
+
+// Vacantes importadas por URL (post-v1); el router también exige auth.
+app.use('/job-postings', jobPostingsRouter);
 
 // Estadísticas privadas y agregados públicos sin datos personales.
 app.use('/stats', statsRouter);

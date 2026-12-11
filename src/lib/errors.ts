@@ -52,3 +52,17 @@ export class ConflictError extends AppError {
     super(message, 409);
   }
 }
+
+/** 422: el contenido recibido no se puede procesar (p. ej. la URL no trae una vacante). */
+export class UnprocessableError extends AppError {
+  constructor(message = 'Contenido no procesable') {
+    super(message, 422);
+  }
+}
+
+/** 502: la API no pudo obtener el recurso externo solicitado (p. ej. descargar la URL de una vacante). */
+export class BadGatewayError extends AppError {
+  constructor(message = 'No se pudo obtener el recurso externo') {
+    super(message, 502);
+  }
+}

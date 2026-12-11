@@ -7,7 +7,7 @@ API REST para registrar y dar seguimiento a postulaciones de empleo: empresas, p
 El objetivo es contar con una herramienta personal para organizar la búsqueda de trabajo y, al mismo tiempo, servir como proyecto de portafolio backend construido con TypeScript, Express y PostgreSQL.
 
 > **Última actualización:** 11 de diciembre de 2026.
-> **Versión del contrato:** 1.3.0 (consultable en `/openapi.json`).
+> **Versión del contrato:** 1.4.0 (consultable en `/openapi.json`).
 
 ---
 
@@ -53,6 +53,7 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - Migraciones SQL con runner propio (`npm run db:migrate`), tabla `schema_migrations` y checksums.
 - Migración `002_hardening.sql`: trigger de `updated_at`, email insensible a mayúsculas, índices y checks de integridad.
 - Migración `003_contacts_interviews.sql`: `updated_at` y triggers para contactos y entrevistas.
+- Migración `004_job_postings.sql`: tabla de vacantes importadas, con único `(user_id, url)` y trigger `updated_at`.
 - Tipos de Express para `req.user`.
 - Configuración de build y ejecución en producción.
 - Despliegue de la API en **Render** y base de datos administrada en **Neon**.
@@ -62,6 +63,7 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **Paginación keyset** por `(created_at, id)` y filtros por estado, empresa, fechas y texto.
 - **Contactos y entrevistas** anidados a cada postulación, con ownership en dos niveles, validación de fechas ISO 8601 y listados paginados.
 - **Historial paginado**: `GET /applications/:id/events`; el detalle incluye como máximo los 100 eventos más recientes.
+- **Vacantes importadas por URL** (`POST /job-postings/import-url`, post-v1 Fase 1): descarga anti-SSRF (solo http/https sin credenciales, DNS público obligatorio, redirects revalidados, timeout de 8 s y tope de 512 KB), extracción JSON-LD/OpenGraph y borrador persistido con reimportación idempotente. Listado paginado y detalle por id; las cuentas demo topan en 20 borradores.
 - **Estadísticas**: resumen por estado y modalidad, tasas de conversión, entrevistas, contactos, serie de 6 meses y tiempo medio hasta aplicar. Incluye el contador público `GET /public/counter` para la home del portafolio (total global o solo de `COUNTER_USER_EMAIL` si está configurado; nunca expone correos).
 - **Documentación OpenAPI 3.1** en `docs/openapi.yaml`, Swagger UI en `/docs` y especificación descargable en `/openapi.json`.
 - **Seed demo idempotente** (`npm run db:seed`) con usuario, 12 postulaciones, contactos, entrevistas e historial coherente; bloqueado en producción y contra bases remotas.
@@ -70,12 +72,12 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **CORS con allowlist** configurable por `CORS_ORIGINS`, preflight con caché y `X-Request-Id` expuesto al frontend.
 - **Logs JSON con `pino`**, id de correlación por petición, redacción de credenciales, URL sin query string y errores sin campos internos de PostgreSQL.
 - **Rate limit** de `/auth` (20 intentos por IP cada 15 minutos), `/public/stats` (60 peticiones por IP cada minuto) y escrituras autenticadas (200 por usuario cada 15 minutos; 50 en cuentas demo).
-- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, documentación, seed, limpieza demo, cuenta demo de entrevistas, CORS, logging y rate limit con Vitest y Supertest (157 tests).
+- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, vacantes importadas, documentación, seed, limpieza demo, cuenta demo de entrevistas, CORS, logging y rate limit con Vitest y Supertest (179 tests).
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
 ### Todavía no implementado
 
-- Importación de vacantes por URL, búsqueda de vacantes y postulación asistida (fase post-v1).
+- Búsqueda con filtros y conversión a postulación de las vacantes importadas (post-v1 Fase 2), y postulación asistida (Fase 3).
 
 ### Fuera de alcance de la v1
 
@@ -118,7 +120,7 @@ Cliente HTTP (curl, navegador, frontend)
         │                                  │
   src/modules/*                    src/middleware/
   (auth, applications, contacts,   auth, validate, error,
-   interviews, stats)              rate-limit)
+   interviews, job-postings, stats) rate-limit)
   esquemas + servicio + rutas HTTP
         │
         └──────────┐
@@ -469,19 +471,15 @@ DATABASE_URL='tu cadena pooled de Neon' \
 - Es interactiva pero limitada: el entrevistador puede usarla con normalidad dentro de los topes de las cuentas demo (50 escrituras cada 15 minutos, máximo 20 postulaciones y 10 contactos/entrevistas por postulación) y no puede borrar la cuenta por API (`403`); el borrado posterior lo hace el dueño con el comando de arriba.
 - Si olvidas borrarla tras la entrevista, la limpieza diaria la elimina a los 7 días como cualquier cuenta `@demo.postula.local`.
 
-### Modelo futuro para importación y búsqueda (no implementado)
+### Modelo post-v1: importación de vacantes
 
-La v1 mantiene las cinco tablas actuales. Si se activa la fase post-v1, se evaluarán migraciones `002_...` con nuevas tablas, sin modificar `001_init.sql`:
+La migración `004_job_postings.sql` (sin tocar las aplicadas) creó la tabla de la Fase 1:
 
-| Tabla propuesta | Propósito |
+| Tabla | Propósito |
 |---|---|
-| `job_sources` | Fuentes permitidas: APIs oficiales, portales con términos compatibles o importación manual. |
-| `job_postings` | Vacantes importadas o guardadas: empresa, puesto, descripción, URL, ubicación, modalidad y estado. |
-| `job_searches` | Preferencias y búsquedas guardadas del usuario. |
-| `profiles` | Perfil profesional usado para generar borradores de CV/carta. |
-| `application_documents` | Documentos y versiones asociados a una postulación asistida. |
+| `job_postings` | Borradores importados por URL: título, empresa, ubicación, modalidad, tipo de empleo, descripción, salario, moneda, fecha de publicación y origen del parseo. Único `(user_id, url)` para reimportar sin duplicar. |
 
-El vínculo entre `job_postings` y `applications` sería opcional: una vacante puede importarse sin postularse todavía.
+El vínculo entre `job_postings` y `applications` llegará en la Fase 2 (convertir borrador en postulación); hasta entonces son independientes: una vacante puede importarse sin postularse todavía. Para fases posteriores se evaluarán tablas como `job_searches` (preferencias de búsqueda), `profiles` (perfil para borradores) y `application_documents` (documentos de la postulación asistida).
 
 ---
 
@@ -681,6 +679,25 @@ curl -X POST http://localhost:3000/applications/<id>/interviews \
 
 El listado ordena por `fecha` ascendente (las próximas primero) y acepta `limit` (1–200, por defecto 50) y `cursor`. Crear una entrevista no cambia el estado de la postulación: eso se hace explícitamente con `PATCH /applications/:id/estado`.
 
+#### Vacantes importadas por URL
+
+| Método | Ruta | Respuesta |
+|---|---|---|
+| `POST` | `/job-postings/import-url` | `201` con `{ jobPosting }` al crear el borrador; `200` si la URL ya estaba importada. |
+| `GET` | `/job-postings` | `200` con `{ jobPostings, nextCursor }`. |
+| `GET` | `/job-postings/:id` | `200` con `{ jobPosting }`. |
+
+```bash
+curl -X POST http://localhost:3000/job-postings/import-url \
+  -H 'Authorization: Bearer <token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://empleos.example.com/vacantes/123"}'
+```
+
+El cuerpo solo acepta `{ "url": "..." }` (http/https, sin credenciales embebidas). La API descarga la página con guardas anti-SSRF —host con DNS público (nada de privadas, loopback, link-local ni sufijos internos), redirects revalidados con un máximo de 3, timeout de 8 segundos, tope de 512 KB y solo `text/html`— y extrae título, empresa, ubicación, modalidad, tipo de empleo, descripción, salario y fecha desde JSON-LD (`JobPosting`) o, si no existe, desde OpenGraph.
+
+Errores propios de la importación: `400` si la URL es inválida o apunta a un host interno, `422` si la página no entrega una vacante reconocible (por ejemplo, un portal que exige JavaScript), `502` si la descarga falla o el sitio responde error, y `403` en cuentas demo que ya tienen 20 borradores. Reimportar la misma URL actualiza el borrador en vez de duplicarlo. La búsqueda con filtros y la conversión a postulación llegan en la Fase 2.
+
 ### Estadísticas
 
 | Método | Ruta | Auth | Respuesta |
@@ -739,8 +756,10 @@ En producción se sirven en `https://postula-gnrq.onrender.com/docs` y `https://
 | `401` | No autenticado o credenciales inválidas. |
 | `404` | Recurso o ruta no encontrada. |
 | `409` | Conflicto, por ejemplo email duplicado. |
+| `422` | La URL no entrega una vacante reconocible (importación por URL). |
 | `429` | Demasiados intentos en `/auth` (20 por IP cada 15 minutos), demasiadas peticiones a `/public/stats` (60 por IP cada minuto) o demasiadas escrituras autenticadas (200 por usuario cada 15 minutos). |
 | `500` | Error interno. |
+| `502` | No se pudo descargar la URL externa indicada (importación por URL). |
 | `503` | Base de datos no disponible en `/ready`. |
 
 ---
@@ -792,6 +811,9 @@ test/
     routes.test.ts      CRUD, ownership, validaciones, paginación y cascada
   interviews/
     routes.test.ts      CRUD, fechas ISO 8601, ownership, paginación y cascada
+  job-postings/
+    parse.test.ts       extracción JSON-LD/OpenGraph, rangos privados y URLs
+    import.test.ts      importación, redirects, guardas SSRF, 422/502 y ownership
   stats/
     routes.test.ts      conteos, tasas, serie mensual, aislamiento y endpoint público
   db/
@@ -804,7 +826,7 @@ test/
     rate-limit.test.ts  bloqueo de la petición 61 con 429
 ```
 
-Los tests de integración usan la base indicada en `DATABASE_URL` (PostgreSQL local o el servicio de CI) y solo crean correos con prefijo `test-auth-`, `test-apps-`, `test-contacts-`, `test-interviews-`, `test-stats-`, `test-seed-` o `test-cleanup-`; al terminar borran esas filas y, en cascada, sus postulaciones, contactos y entrevistas. Si ejecutas `npm test` sin `.env`, `test/setup.ts` usa `postgres://postula:postula@localhost:5432/postula`.
+Los tests de integración usan la base indicada en `DATABASE_URL` (PostgreSQL local o el servicio de CI) y solo crean correos con prefijo `test-auth-`, `test-apps-`, `test-contacts-`, `test-interviews-`, `test-jobpostings-`, `test-stats-`, `test-seed-` o `test-cleanup-`; al terminar borran esas filas y, en cascada, sus postulaciones, contactos y entrevistas. Si ejecutas `npm test` sin `.env`, `test/setup.ts` usa `postgres://postula:postula@localhost:5432/postula`.
 
 Por seguridad, `test/setup.ts` aborta si `DATABASE_URL` no apunta a un host local. En un CI con una base efímera remota hay que definir `ALLOW_REMOTE_TEST_DB=1` de forma explícita.
 
@@ -838,7 +860,7 @@ Render inyecta `PORT` automáticamente. La aplicación escucha en `0.0.0.0` para
 
 `CORS_ORIGINS` está configurado con el origen público definitivo, `https://chaggy-dev.pages.dev`: la demo vive en `/proyectos/postula/demo/` de ese sitio y no se usará dominio propio. Las peticiones sin `Origin` (curl, health checks) se permiten igual; `http://localhost:4321` solo aplica en desarrollo.
 
-El deploy publica en `/openapi.json` la versión de `package.json` (hoy `1.3.0`, ya desplegada). El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me`, la `1.2.0` paginación de subrecursos y eventos, rate limit de escrituras, limpieza demo y la cuenta demo de entrevistas con topes, y la `1.3.0` el contador público `/public/counter`. Cada push a `main` redespliega automáticamente en Render.
+El deploy publica en `/openapi.json` la versión de `package.json` (hoy `1.4.0`, pendiente de desplegar al hacer push). El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me`, la `1.2.0` paginación de subrecursos y eventos, rate limit de escrituras, limpieza demo y la cuenta demo de entrevistas con topes, la `1.3.0` el contador público `/public/counter` y la `1.4.0` la importación de vacantes por URL (post-v1, Fase 1). Cada push a `main` redespliega automáticamente en Render, y la migración `004` debe aplicarse en Neon con la conexión directa antes de usar la ruta nueva.
 
 ### Neon
 
@@ -897,16 +919,16 @@ DATABASE_URL="postgresql://...@ep-xxx.../neondb?sslmode=require" \
 | `GET` | `/docs` | Documentación interactiva con Swagger UI. |
 | `GET` | `/openapi.json` | Contrato OpenAPI 3.1 en JSON. |
 
-### Importación y búsqueda de vacantes (post-v1, no implementado)
+### Importación y búsqueda de vacantes (post-v1)
 
-Estas rutas son una **visión**, no parte de la v1. La importación será manual o desde fuentes permitidas; no se hará scraping masivo ni se saltarán términos de uso.
+La importación es **manual**: la persona pega el enlace de una vacante y la API guarda un borrador. No se hace scraping masivo ni se saltan términos de uso. La Fase 1 (importar) está implementada en la `1.4.0`; la búsqueda con filtros y la conversión a postulación son la Fase 2.
 
 | Método | Ruta | Descripción |
 |---|---|---|
-| `POST` | `/job-postings/import` | Importar una vacante por URL y devolver un borrador para revisión. |
-| `GET` | `/job-postings` | Buscar vacantes importadas o guardadas. |
-| `GET` | `/job-postings/:id` | Ver el detalle de una vacante. |
-| `POST` | `/job-postings/:id/applications` | Crear una postulación vinculada a la vacante. |
+| `POST` | `/job-postings/import-url` | Importar una vacante por URL y guardar el borrador. Implementado (Fase 1). |
+| `GET` | `/job-postings` | Listar borradores importados (paginado). Implementado (Fase 1); búsqueda con filtros prevista en la Fase 2. |
+| `GET` | `/job-postings/:id` | Ver el detalle de una vacante importada. Implementado (Fase 1). |
+| `POST` | `/job-postings/:id/applications` | Crear una postulación vinculada a la vacante. Previsto (Fase 2). |
 
 ### Postulación asistida (post-v1, no implementado)
 
@@ -937,13 +959,13 @@ Para `GET /job-postings` (post-v1), los filtros previstos son: `q`, `empresa`, `
 
 La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará después de `v1.0.0`, sin cambiar el esquema actual ni retrasar el portafolio:
 
-1. **Importar vacantes por URL** — la persona pega el enlace de una vacante; la API obtiene y normaliza los datos, y devuelve un borrador para confirmar. Solo fuentes permitidas o enlaces proporcionados por el usuario; nada de scraping masivo.
-2. **Buscar vacantes** — búsqueda sobre vacantes importadas/guardadas y, si existe una API oficial, sobre esa fuente. Filtros por texto, empresa, modalidad, ubicación y fecha. No es una bolsa de trabajo ni un recolector indiscriminado.
+1. **Importar vacantes por URL** — implementado en la `1.4.0`. La persona pega el enlace de una vacante; la API la descarga con guardas anti-SSRF, normaliza los datos (JSON-LD/OpenGraph) y guarda un borrador. Solo enlaces proporcionados por el usuario; nada de scraping masivo.
+2. **Buscar vacantes** — pendiente (Fase 2): búsqueda sobre vacantes importadas/guardadas y, si existe una API oficial, sobre esa fuente. Filtros por texto, empresa, modalidad, ubicación y fecha. No es una bolsa de trabajo ni un recolector indiscriminado.
 3. **Postulación asistida** — borradores de CV/carta, checklist de preguntas y documentos por postulación. La persona revisa, edita y envía manualmente.
 
 **Fuera de alcance:** envío automático a portales, scraping que viole términos de uso, login con credenciales de portales, CAPTCHA/2FA, almacenamiento de contraseñas de terceros y postulaciones masivas automáticas.
 
-**Orden propuesto:** cerrar v1 (auth, CRUD, historial, contactos, entrevistas, tests, docs) → importar vacante por URL → buscar vacantes → postulación asistida. El orden y los tags se ajustarán al cerrar `v1.0.0`.
+**Orden seguido:** v1 cerrada (`1.3.0`) → Fase 1, importar vacante por URL (`1.4.0`) → Fase 2, buscar y convertir → Fase 3, postulación asistida.
 
 ---
 
@@ -968,7 +990,7 @@ La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará d
 - La cuenta demo de entrevistas solo se genera y borra con el CLI del dueño en producción (`ALLOW_DEMO_ACCOUNT_SEED=1`, nunca en Render); las cuentas demo tienen topes de filas y de escrituras, y no pueden eliminarse por API (403).
 - Los logs de `pino` redactan `authorization`, `cookie` y `set-cookie`, y no registran cuerpos de petición.
 - La documentación (`/docs`, `/openapi.json`) es pública. La CSP se relaja solo en `/docs` para permitir los estilos y el script de arranque de Swagger UI; el resto de la API conserva la política estricta.
-- La importación por URL deberá validar esquema y host, bloquear direcciones internas/privadas, aplicar timeouts y limitar el tamaño de respuesta para reducir riesgos de SSRF.
+- La importación por URL valida el esquema http/https sin credenciales, exige que el host resuelva solo a direcciones públicas (bloquea privadas, loopback, link-local —incluidos los metadatos `169.254.169.254`— y sufijos `.local`/`.internal`), revalida cada redirect, y aplica timeout de 8 segundos, tope de 512 KB y filtro `text/html` para reducir riesgos de SSRF. Queda una ventana mínima de DNS-rebinding entre la comprobación y la descarga, aceptada para este alcance.
 - La postulación asistida no almacenará credenciales de portales ni enviará solicitudes automáticamente.
 
 Si un secreto se filtra:

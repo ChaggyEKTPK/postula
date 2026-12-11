@@ -25,6 +25,9 @@ export const DEMO_MAX_CONTACTS_PER_APPLICATION = 10;
 /** Máximo de entrevistas por postulación en una cuenta demo. */
 export const DEMO_MAX_INTERVIEWS_PER_APPLICATION = 10;
 
+/** Máximo de vacantes importadas que puede guardar una cuenta demo. */
+export const DEMO_MAX_JOB_POSTINGS = 20;
+
 /** Escrituras permitidas a una cuenta demo cada 15 minutos (la normal: 200). */
 export const DEMO_WRITE_LIMIT = 50;
 
