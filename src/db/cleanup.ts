@@ -1,5 +1,8 @@
+import { DEMO_EMAIL_DOMAIN } from '../lib/demo.js';
 import { pool } from './pool.js';
 import { assertDemoCleanupTarget } from './safety.js';
+
+export { DEMO_EMAIL_DOMAIN };
 
 /**
  * Retención de cuentas temporales de la demo pública.
@@ -8,8 +11,6 @@ import { assertDemoCleanupTarget } from './safety.js';
  * usuario del seed (`demo@postula.local`) no coincide y nunca se borra.
  */
 
-/** Dominio reservado a las cuentas efímeras de la demo pública. */
-export const DEMO_EMAIL_DOMAIN = '@demo.postula.local';
 /** Antigüedad mínima (días) para que la limpieza borre una cuenta demo. */
 export const DEMO_RETENTION_DAYS = 7;
 

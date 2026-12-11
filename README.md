@@ -66,10 +66,11 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **Documentación OpenAPI 3.1** en `docs/openapi.yaml`, Swagger UI en `/docs` y especificación descargable en `/openapi.json`.
 - **Seed demo idempotente** (`npm run db:seed`) con usuario, 12 postulaciones, contactos, entrevistas e historial coherente; bloqueado en producción y contra bases remotas.
 - **Limpieza de cuentas demo** (`npm run db:cleanup`) con retención configurable, modo `--dry-run` y la misma guarda de base local que el seed.
+- **Cuenta demo de entrevistas** (`npm run db:demo-interview`): la genera el dueño solo en producción, con topes de uso (20 postulaciones, 10 contactos/entrevistas por postulación, 50 escrituras cada 15 minutos) y borrado posterior a la entrevista; no existe endpoint para crearla.
 - **CORS con allowlist** configurable por `CORS_ORIGINS`, preflight con caché y `X-Request-Id` expuesto al frontend.
 - **Logs JSON con `pino`**, id de correlación por petición, redacción de credenciales, URL sin query string y errores sin campos internos de PostgreSQL.
-- **Rate limit** de `/auth` (20 intentos por IP cada 15 minutos), `/public/stats` (60 peticiones por IP cada minuto) y escrituras autenticadas (200 por usuario cada 15 minutos).
-- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, documentación, seed, limpieza demo, CORS, logging y rate limit con Vitest y Supertest (142 tests).
+- **Rate limit** de `/auth` (20 intentos por IP cada 15 minutos), `/public/stats` (60 peticiones por IP cada minuto) y escrituras autenticadas (200 por usuario cada 15 minutos; 50 en cuentas demo).
+- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, documentación, seed, limpieza demo, cuenta demo de entrevistas, CORS, logging y rate limit con Vitest y Supertest (153 tests).
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
 ### Todavía no implementado
@@ -83,7 +84,7 @@ Decidido, no olvidado:
 - **Gestión de contraseña**: cambiarla o recuperarla; la recuperación por email necesita un proveedor de correo.
 - **Verificación de email**; también requiere proveedor de correo.
 - **Refresh tokens** y revocación de sesiones: el JWT dura 7 días y no guarda estado.
-- **Política de retención automática programada**: existe `npm run db:cleanup`, pero aún no hay un cron que lo ejecute.
+- **Retención de cuentas normales inactivas**: solo caducan las cuentas demo (`@demo.postula.local`) vía GitHub Actions; una cuenta común solo se borra con `DELETE /me`.
 - **Notificaciones** (email o push) y **exportación CSV**.
 - **Reglas de transición de estado**: hoy cualquier estado puede pasar a cualquier otro.
 - **Idempotencia** en `POST /applications`; la UI debe deshabilitar el botón al enviar.
@@ -336,6 +337,7 @@ LOG_LEVEL=info
 CORS_ORIGINS=http://localhost:4321
 DATABASE_URL=postgres://postula:postula@localhost:5432/postula
 ALLOW_DEMO_CLEANUP=0
+ALLOW_DEMO_ACCOUNT_SEED=0
 JWT_SECRET=reemplaza-esto-con-la-salida-de-openssl-rand-hex-32
 ```
 
@@ -347,6 +349,7 @@ JWT_SECRET=reemplaza-esto-con-la-salida-de-openssl-rand-hex-32
 | `CORS_ORIGINS` | No | `http://localhost:4321` fuera de producción | Orígenes permitidos, separados por comas y sin ruta final. En producción, si se omite, solo se acepta el mismo origen. |
 | `DATABASE_URL` | Sí | — | Cadena de conexión a PostgreSQL. Debe empezar por `postgres://` o `postgresql://`. |
 | `ALLOW_DEMO_CLEANUP` | No | `0` | Solo afecta a `npm run db:cleanup`. En producción debe valer `1` para habilitar la limpieza; en local se ignora porque el host ya debe ser local. |
+| `ALLOW_DEMO_ACCOUNT_SEED` | No | `0` | Solo afecta a `npm run db:demo-interview`. Debe valer `1` en la terminal del dueño (nunca en Render) para generar la cuenta demo de entrevistas en producción. |
 | `JWT_SECRET` | Sí | — | Secreto para firmar JWT. Mínimo 32 caracteres; se rechaza el valor de ejemplo. |
 
 La aplicación valida estas variables al arrancar. Si falta una o tiene un formato inválido, el proceso termina con un mensaje de error antes de aceptar peticiones.
@@ -442,7 +445,27 @@ La demo pública debe crear cuentas efímeras con el dominio `@demo.postula.loca
 
 En local el script exige la misma guarda que el seed: se niega a ejecutarse contra un host que no sea local. En producción (Render + Neon) necesita `ALLOW_DEMO_CLEANUP=1`, para que solo un cron configurado a propósito pueda borrar cuentas demo. Sin esa variable responde con un error explicativo.
 
-Un cron de Render ejecutaría `npm run db:cleanup` con su propio `DATABASE_URL` y `ALLOW_DEMO_CLEANUP=1`; el comando usa `tsx`, igual que el seed y las migraciones.
+La limpieza diaria ya está programada con GitHub Actions (`.github/workflows/demo-cleanup.yml`): corre `npm run db:cleanup` a las 03:00 UTC con `ALLOW_DEMO_CLEANUP=1` y los secretos del repo, sin costo en Render. Las corridas manuales desde la pestaña Actions nacen en modo `--dry-run`.
+
+### Cuenta demo para entrevistas (solo producción)
+
+Para una entrevista de trabajo puedes generar una cuenta compartida y acotada, sin endpoint público. La ejecuta el dueño desde su terminal contra Neon:
+
+```bash
+NODE_ENV=production ALLOW_DEMO_ACCOUNT_SEED=1 \
+DATABASE_URL='tu cadena pooled de Neon' \
+  npm run db:demo-interview
+
+# Al terminar la entrevista:
+NODE_ENV=production ALLOW_DEMO_ACCOUNT_SEED=1 \
+DATABASE_URL='tu cadena pooled de Neon' \
+  npm run db:demo-interview:delete
+```
+
+- Crea o recrea `entrevista@demo.postula.local` con una contraseña aleatoria que se muestra **una sola vez** y un dataset pequeño (3 postulaciones con historial, 1 contacto y 1 entrevista). Al recrearla, la contraseña y los tokens anteriores dejan de servir. Acepta `-- --dry-run`.
+- Solo corre en producción: exige `NODE_ENV=production`, `ALLOW_DEMO_ACCOUNT_SEED=1` en tu terminal (nunca como variable del servicio en Render) y una `DATABASE_URL` no local. En local se niega sin escribir nada.
+- Es interactiva pero limitada: el entrevistador puede usarla con normalidad dentro de los topes de las cuentas demo (50 escrituras cada 15 minutos, máximo 20 postulaciones y 10 contactos/entrevistas por postulación) y no puede borrar la cuenta por API (`403`); el borrado posterior lo hace el dueño con el comando de arriba.
+- Si olvidas borrarla tras la entrevista, la limpieza diaria la elimina a los 7 días como cualquier cuenta `@demo.postula.local`.
 
 ### Modelo futuro para importación y búsqueda (no implementado)
 
@@ -728,6 +751,8 @@ En producción se sirven en `https://postula-gnrq.onrender.com/docs` y `https://
 | `npm run db:migrate` | `tsx --env-file-if-exists=.env src/db/migrate.ts` | Aplica migraciones pendientes. Acepta `--status` y `--baseline`. |
 | `npm run db:seed` | `tsx --env-file-if-exists=.env src/db/seed-cli.ts` | Carga los datos demo locales. Bloqueado en producción y con bases remotas. |
 | `npm run db:cleanup` | `tsx --env-file-if-exists=.env src/db/cleanup-cli.ts` | Borra cuentas demo antiguas. Acepta `--dry-run` y `--days=N`. |
+| `npm run db:demo-interview` | `tsx --env-file-if-exists=.env src/db/demo-interview-cli.ts` | Crea/recrea la cuenta demo de entrevistas. Solo producción, con `ALLOW_DEMO_ACCOUNT_SEED=1`. Acepta `--dry-run`. |
+| `npm run db:demo-interview:delete` | `tsx --env-file-if-exists=.env src/db/demo-interview-cli.ts --delete` | Borra la cuenta demo de entrevistas y sus datos. Solo producción, con `ALLOW_DEMO_ACCOUNT_SEED=1`. |
 | `npm test` | `vitest run` | Ejecuta la suite de tests. |
 | `npm run test:watch` | `vitest` | Tests en modo interactivo. |
 
@@ -934,6 +959,7 @@ La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará d
 - `/auth` limita a 20 intentos por IP cada 15 minutos, `/public/stats` a 60 por minuto, las escrituras autenticadas a 200 por usuario cada 15 minutos y la API aplica cabeceras de Helmet.
 - CORS usa una allowlist explícita (`CORS_ORIGINS`), nunca `*` con credenciales. Las peticiones sin `Origin` (curl, health checks) se permiten porque no hay navegador que las bloquee.
 - El seed demo está bloqueado en producción y contra hosts remotos; no existe una bandera para forzarlo. La limpieza demo exige `ALLOW_DEMO_CLEANUP=1` en producción y un host local en desarrollo.
+- La cuenta demo de entrevistas solo se genera y borra con el CLI del dueño en producción (`ALLOW_DEMO_ACCOUNT_SEED=1`, nunca en Render); las cuentas demo tienen topes de filas y de escrituras, y no pueden eliminarse por API (403).
 - Los logs de `pino` redactan `authorization`, `cookie` y `set-cookie`, y no registran cuerpos de petición.
 - La documentación (`/docs`, `/openapi.json`) es pública. La CSP se relaja solo en `/docs` para permitir los estilos y el script de arranque de Swagger UI; el resto de la API conserva la política estricta.
 - La importación por URL deberá validar esquema y host, bloquear direcciones internas/privadas, aplicar timeouts y limitar el tamaño de respuesta para reducir riesgos de SSRF.

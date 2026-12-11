@@ -1,5 +1,9 @@
 import { pool } from '../../db/pool.js';
-import { BadRequestError, NotFoundError } from '../../lib/errors.js';
+import {
+  DEMO_MAX_INTERVIEWS_PER_APPLICATION,
+  isDemoUser,
+} from '../../lib/demo.js';
+import { BadRequestError, ForbiddenError, NotFoundError } from '../../lib/errors.js';
 import { ensureApplicationOwned } from '../../lib/ownership.js';
 import { decodeCursor, encodeCursor } from '../../lib/pagination.js';
 import type { PaginationQuery } from '../../lib/pagination.js';
@@ -111,6 +115,23 @@ export async function createInterview(
   applicationId: string,
   input: CreateInterviewInput,
 ): Promise<Interview> {
+  // Tope demo por postulación (mismo criterio que en contactos): solo en
+  // cuentas demo se cuenta antes de crear, tras verificar el ownership.
+  if (await isDemoUser(userId)) {
+    await ensureApplicationOwned(userId, applicationId);
+
+    const count = await pool.query<{ total: number }>(
+      'SELECT COUNT(*)::int AS total FROM interviews WHERE application_id = $1',
+      [applicationId],
+    );
+
+    if (count.rows[0]!.total >= DEMO_MAX_INTERVIEWS_PER_APPLICATION) {
+      throw new ForbiddenError(
+        `La cuenta demo alcanzó el máximo de ${DEMO_MAX_INTERVIEWS_PER_APPLICATION} entrevistas por postulación`,
+      );
+    }
+  }
+
   const result = await pool.query<Interview>(
     `INSERT INTO interviews (
        application_id, etapa, fecha, modalidad, entrevistador, notas, resultado

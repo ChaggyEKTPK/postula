@@ -1,5 +1,9 @@
 import { pool } from '../../db/pool.js';
-import { BadRequestError, NotFoundError } from '../../lib/errors.js';
+import {
+  DEMO_MAX_CONTACTS_PER_APPLICATION,
+  isDemoUser,
+} from '../../lib/demo.js';
+import { BadRequestError, ForbiddenError, NotFoundError } from '../../lib/errors.js';
 import { ensureApplicationOwned } from '../../lib/ownership.js';
 import { decodeCursor, encodeCursor } from '../../lib/pagination.js';
 import type { PaginationQuery } from '../../lib/pagination.js';
@@ -105,6 +109,25 @@ export async function createContact(
   applicationId: string,
   input: CreateContactInput,
 ): Promise<Contact> {
+  // Tope demo por postulación. Solo en cuentas demo se separa la
+  // comprobación de ownership del INSERT para poder contar antes de crear;
+  // si la postulación es ajena, `ensureApplicationOwned` responde 404 igual
+  // que el INSERT combinado de abajo.
+  if (await isDemoUser(userId)) {
+    await ensureApplicationOwned(userId, applicationId);
+
+    const count = await pool.query<{ total: number }>(
+      'SELECT COUNT(*)::int AS total FROM contacts WHERE application_id = $1',
+      [applicationId],
+    );
+
+    if (count.rows[0]!.total >= DEMO_MAX_CONTACTS_PER_APPLICATION) {
+      throw new ForbiddenError(
+        `La cuenta demo alcanzó el máximo de ${DEMO_MAX_CONTACTS_PER_APPLICATION} contactos por postulación`,
+      );
+    }
+  }
+
   const result = await pool.query<Contact>(
     `INSERT INTO contacts (application_id, nombre, rol, email, linkedin, notas)
      SELECT $1, $2, $3, $4, $5, $6

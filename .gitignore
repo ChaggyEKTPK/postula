@@ -3,6 +3,7 @@ dist/
 coverage/
 .astro/
 .archify/
+.playwright-mcp/
 .env
 .env.*
 !.env.example

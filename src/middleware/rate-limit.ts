@@ -1,5 +1,6 @@
 import type { RequestHandler } from 'express';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import { DEMO_WRITE_LIMIT, isDemoEmail } from '../lib/demo.js';
 
 /**
  * Límite de escrituras por usuario.
@@ -42,3 +43,21 @@ export function createWriteLimiter(limit = 200): RequestHandler {
 
 /** Instancia compartida que usa la aplicación. */
 export const limitWrites = createWriteLimiter();
+
+/**
+ * Escrituras de las cuentas demo, con un límite menor que el general.
+ *
+ * Se monta después de `limitWrites`: una cuenta demo queda sujeta a ambas
+ * ventanas y manda la más estricta (50 cada 15 minutos). Las cuentas
+ * normales pasan sin tocar este limitador.
+ */
+const demoWriteLimiter = createWriteLimiter(DEMO_WRITE_LIMIT);
+
+export const limitDemoWrites: RequestHandler = (req, res, next) => {
+  if (!isDemoEmail(req.user?.email)) {
+    next();
+    return;
+  }
+
+  demoWriteLimiter(req, res, next);
+};

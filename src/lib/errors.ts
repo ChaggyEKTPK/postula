@@ -32,6 +32,13 @@ export class UnauthorizedError extends AppError {
   }
 }
 
+/** 403: la cuenta está autenticada, pero esta acción está prohibida para ella (por ejemplo, límites de la cuenta demo). */
+export class ForbiddenError extends AppError {
+  constructor(message = 'Prohibido') {
+    super(message, 403);
+  }
+}
+
 /** 404: el recurso no existe o no pertenece al usuario autenticado. */
 export class NotFoundError extends AppError {
   constructor(message = 'Recurso no encontrado') {

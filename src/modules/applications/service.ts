@@ -1,6 +1,7 @@
 import { pool } from '../../db/pool.js';
 import { withTransaction } from '../../db/transaction.js';
-import { BadRequestError, NotFoundError } from '../../lib/errors.js';
+import { DEMO_MAX_APPLICATIONS, isDemoUser } from '../../lib/demo.js';
+import { BadRequestError, ForbiddenError, NotFoundError } from '../../lib/errors.js';
 import { ensureApplicationOwned } from '../../lib/ownership.js';
 import { decodeCursor, encodeCursor } from '../../lib/pagination.js';
 import type { PaginationQuery } from '../../lib/pagination.js';
@@ -126,6 +127,21 @@ export async function createApplication(
 ): Promise<Application> {
   try {
     return await withTransaction(async (client) => {
+      // Tope de la cuenta demo: se cuenta dentro de la transacción para que
+      // dos altas simultáneas no se cuelen sobre el máximo a la vez.
+      if (await isDemoUser(userId)) {
+        const count = await client.query<{ total: number }>(
+          'SELECT COUNT(*)::int AS total FROM applications WHERE user_id = $1',
+          [userId],
+        );
+
+        if (count.rows[0]!.total >= DEMO_MAX_APPLICATIONS) {
+          throw new ForbiddenError(
+            `La cuenta demo alcanzó el máximo de ${DEMO_MAX_APPLICATIONS} postulaciones`,
+          );
+        }
+      }
+
       const result = await client.query<Application>(
         `INSERT INTO applications (
            user_id, empresa, puesto, url, modalidad, ubicacion,

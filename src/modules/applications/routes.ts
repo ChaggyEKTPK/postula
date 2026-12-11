@@ -3,7 +3,7 @@ import {
   getAuthenticatedUserId,
   requireAuth,
 } from '../../middleware/auth.js';
-import { limitWrites } from '../../middleware/rate-limit.js';
+import { limitDemoWrites, limitWrites } from '../../middleware/rate-limit.js';
 import {
   validateBody,
   validateParams,
@@ -45,6 +45,8 @@ export const applicationsRouter = Router();
 applicationsRouter.use(requireAuth);
 // Tras autenticar ya hay `req.user`, que es la clave del límite de escrituras.
 applicationsRouter.use(limitWrites);
+// Las cuentas demo además tienen una ventana de escrituras más estricta.
+applicationsRouter.use(limitDemoWrites);
 
 // Subrecursos anidados. Cada router valida el `:id` y el ownership.
 applicationsRouter.use('/:id/contacts', contactsRouter);

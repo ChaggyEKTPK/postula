@@ -29,7 +29,8 @@ export function getAuthenticatedUserId(req: Request): string {
  * Además del JWT, comprueba que la cuenta siga existiendo. Un token de una
  * cuenta borrada seguiría siendo criptográficamente válido hasta expirar, y sin
  * esta consulta las rutas devolverían listas vacías o fallarían con un 500 por
- * clave foránea. La consulta es un `SELECT 1` por índice primario.
+ * clave foránea. La consulta es un `SELECT email` por índice primario; el
+ * correo queda en `req.user` para aplicar las reglas de cuentas demo.
  *
  * Se usa en todas las rutas protegidas. Cuando una ruta necesite el usuario,
  * ya puede asumir que `req.user` existe... salvo que alguien olvide montar este
@@ -56,14 +57,21 @@ export const requireAuth: RequestHandler = async (req, _res, next) => {
     throw new UnauthorizedError('Token inválido o expirado');
   }
 
-  const user = await pool.query('SELECT 1 FROM users WHERE id = $1', [userId]);
+  const user = await pool.query<{ email: string }>(
+    'SELECT email FROM users WHERE id = $1',
+    [userId],
+  );
 
-  if (user.rowCount === 0) {
+  const existing = user.rows[0];
+
+  if (!existing) {
     // Igual que en `getUserById`: para el cliente es una sesión que debe
     // descartar, no un recurso inexistente.
     throw new UnauthorizedError('Sesión inválida');
   }
 
-  req.user = { id: userId };
+  // El email viaja en `req.user` para que los limitadores y rutas apliquen
+  // las reglas de cuentas demo sin otra consulta.
+  req.user = { id: userId, email: existing.email };
   next();
 };

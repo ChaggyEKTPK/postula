@@ -200,13 +200,17 @@ paths:
       description: |
         Elimina el usuario y, en cascada, sus postulaciones, contactos,
         entrevistas e historial de estados. Es irreversible: el token deja de
-        ser útil aunque no haya expirado.
+        ser útil aunque no haya expirado. Las cuentas demo
+        (`@demo.postula.local`) no pueden eliminarse por API (403): la de
+        entrevista la retira el dueño con `npm run db:demo-interview:delete`.
       operationId: deleteMe
       responses:
         '204':
           description: Cuenta eliminada. La respuesta no tiene cuerpo.
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /applications:
     get:
       tags: [Postulaciones]
@@ -321,6 +325,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /applications/{id}:
     parameters:
       - $ref: '#/components/parameters/ApplicationId'
@@ -522,6 +528,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /applications/{id}/contacts/{contactId}:
@@ -615,6 +623,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
   /applications/{id}/interviews/{interviewId}:
@@ -840,6 +850,14 @@ components:
             $ref: '#/components/schemas/Error'
           example:
             error: Recurso no encontrado
+    Forbidden:
+      description: La cuenta está autenticada, pero la acción está prohibida para ella (por ejemplo, topes o borrado de una cuenta demo).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: La cuenta demo alcanzó el máximo de postulaciones
     Conflict:
       description: El recurso choca con una restricción existente.
       content:

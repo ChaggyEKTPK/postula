@@ -10,6 +10,8 @@ declare global {
        */
       user?: {
         id: string;
+        /** Correo de la cuenta; `requireAuth` lo adjunta para aplicar las reglas de cuentas demo. */
+        email?: string;
       };
     }
   }

@@ -62,3 +62,47 @@ export function assertDemoCleanupTarget(action: string): void {
 
   assertLocalHost(action);
 }
+
+/** `true` si el host de `DATABASE_URL` es local (`localhost`/loopback). */
+export function isLocalDatabaseHost(): boolean {
+  return LOCAL_HOSTS.has(new URL(env.DATABASE_URL).hostname);
+}
+
+/**
+ * Guarda del script de la cuenta demo de entrevistas.
+ *
+ * Con `productionOnly` (lo que usa el CLI) exige las tres señales de
+ * producción a la vez: `NODE_ENV=production`, `ALLOW_DEMO_ACCOUNT_SEED=1`
+ * y un `DATABASE_URL` no local. Así el comando no puede crear la cuenta
+ * compartida contra tu base de desarrollo por accidente, ni contra
+ * producción sin la marca explícita del dueño.
+ *
+ * Sin `productionOnly` (tests) se comporta como el seed: solo local.
+ */
+export function assertDemoInterviewTarget(
+  action: string,
+  productionOnly: boolean,
+): void {
+  if (!productionOnly) {
+    assertLocalDatabase(action);
+    return;
+  }
+
+  if (env.NODE_ENV !== 'production') {
+    throw new Error(
+      `${action} solo puede ejecutarse en producción (NODE_ENV=production).`,
+    );
+  }
+
+  if (env.ALLOW_DEMO_ACCOUNT_SEED !== '1') {
+    throw new Error(
+      `${action} requiere ALLOW_DEMO_ACCOUNT_SEED=1 en el entorno del comando.`,
+    );
+  }
+
+  if (isLocalDatabaseHost()) {
+    throw new Error(
+      `${action} apunta a una base local: este comando es solo para producción.`,
+    );
+  }
+}

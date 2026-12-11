@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { requireAuth, getAuthenticatedUserId } from '../../middleware/auth.js';
-import { limitWrites } from '../../middleware/rate-limit.js';
+import { ForbiddenError } from '../../lib/errors.js';
+import { isDemoEmail } from '../../lib/demo.js';
+import { limitDemoWrites, limitWrites } from '../../middleware/rate-limit.js';
 import { validateBody } from '../../middleware/validate.js';
 import {
   loginSchema,
@@ -49,11 +51,22 @@ meRouter.get('/me', requireAuth, async (req, res) => {
 });
 
 // DELETE /me -> 204. Borra la cuenta y sus datos en cascada.
+// Las cuentas demo no pueden borrarse por API (403): la de entrevista la
+// retira el dueño con `db:demo-interview:delete`, y las efímeras caducan
+// con la limpieza diaria. Así nadie destruye la cuenta compartida a mitad
+// de una prueba.
 meRouter.delete(
   '/me',
   requireAuth,
   limitWrites,
+  limitDemoWrites,
   async (req, res) => {
+    if (isDemoEmail(req.user?.email)) {
+      throw new ForbiddenError(
+        'Las cuentas demo no pueden eliminarse por la API',
+      );
+    }
+
     await deleteUser(getAuthenticatedUserId(req));
     res.status(204).end();
   },

@@ -106,6 +106,9 @@ const envSchema = z
     // Solo lo lee `npm run db:cleanup`: en producción hay que habilitarlo de
     // forma explícita para que un cron pueda borrar cuentas demo.
     ALLOW_DEMO_CLEANUP: z.enum(['0', '1']).default('0'),
+    // Solo lo lee `npm run db:demo-interview` (script del dueño, fuera de
+    // Render): en producción debe valer '1' para generar la cuenta demo.
+    ALLOW_DEMO_ACCOUNT_SEED: z.enum(['0', '1']).default('0'),
     JWT_SECRET: z
       .string()
       .min(32, 'JWT_SECRET debe tener al menos 32 caracteres')

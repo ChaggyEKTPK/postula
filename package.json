@@ -12,6 +12,8 @@
     "db:migrate": "tsx --env-file-if-exists=.env src/db/migrate.ts",
     "db:seed": "tsx --env-file-if-exists=.env src/db/seed-cli.ts",
     "db:cleanup": "tsx --env-file-if-exists=.env src/db/cleanup-cli.ts",
+    "db:demo-interview": "tsx --env-file-if-exists=.env src/db/demo-interview-cli.ts",
+    "db:demo-interview:delete": "tsx --env-file-if-exists=.env src/db/demo-interview-cli.ts --delete",
     "test": "vitest run",
     "test:watch": "vitest"
   },
