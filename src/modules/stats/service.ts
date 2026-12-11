@@ -281,20 +281,15 @@ export async function getPublicCounter(
   // el parámetro existe para poder probar el filtro sin recargar el proceso.
   userEmail: string | null = env.COUNTER_USER_EMAIL ?? null,
 ): Promise<{ postulaciones: number }> {
-  if (userEmail) {
-    const result = await pool.query<{ postulaciones: number }>(
-      `SELECT COUNT(*)::int AS postulaciones
-         FROM applications AS a
-         JOIN users AS u ON u.id = a.user_id
-        WHERE lower(u.email) = $1`,
-      [userEmail],
-    );
-
-    return { postulaciones: result.rows[0]!.postulaciones };
-  }
-
+  // Una sola consulta para ambos casos: con `$1` nulo el WHERE siempre
+  // cumple (total global); con correo, solo cuenta las suyas. El LEFT JOIN
+  // mantiene 0 si el correo no tiene cuenta o no tiene postulaciones.
   const result = await pool.query<{ postulaciones: number }>(
-    'SELECT COUNT(*)::int AS postulaciones FROM applications',
+    `SELECT COUNT(*)::int AS postulaciones
+       FROM applications AS a
+       LEFT JOIN users AS u ON u.id = a.user_id
+      WHERE $1::text IS NULL OR lower(u.email) = $1`,
+    [userEmail],
   );
 
   return { postulaciones: result.rows[0]!.postulaciones };

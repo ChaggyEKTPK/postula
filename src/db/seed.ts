@@ -42,7 +42,7 @@ type EventSeed = {
   nota?: string;
 };
 
-type ApplicationSeed = {
+export type ApplicationSeed = {
   empresa: string;
   puesto: string;
   url: string;
@@ -384,14 +384,15 @@ function assertSafeTarget(): void {
 
 /**
  * Inserta una postulación del seed junto con todo su historial de eventos,
- * dentro de la transacción que ya abrió `seedDemo`.
+ * dentro de la transacción que ya abrió quien llama (`seedDemo` o el
+ * generador de la cuenta demo de entrevista, que reutiliza esta función).
  *
  * Las fechas se derivan de `daysAgo`/`daysAfter` con enteros que PostgreSQL
  * resta de `now()`: así el seed genera datos históricos (días hasta aplicar,
  * serie mensual) coherentes sin depender de la fecha en que se ejecuta.
  * Devuelve el id de la postulación creada.
  */
-async function insertApplication(
+export async function insertApplication(
   client: PoolClient,
   userId: string,
   seed: ApplicationSeed,

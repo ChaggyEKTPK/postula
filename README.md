@@ -6,8 +6,8 @@ API REST para registrar y dar seguimiento a postulaciones de empleo: empresas, p
 
 El objetivo es contar con una herramienta personal para organizar la búsqueda de trabajo y, al mismo tiempo, servir como proyecto de portafolio backend construido con TypeScript, Express y PostgreSQL.
 
-> **Última actualización:** 9 de diciembre de 2026.
-> **Versión del contrato:** 1.2.0 (consultable en `/openapi.json`).
+> **Última actualización:** 11 de diciembre de 2026.
+> **Versión del contrato:** 1.3.0 (consultable en `/openapi.json`).
 
 ---
 
@@ -62,7 +62,7 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **Paginación keyset** por `(created_at, id)` y filtros por estado, empresa, fechas y texto.
 - **Contactos y entrevistas** anidados a cada postulación, con ownership en dos niveles, validación de fechas ISO 8601 y listados paginados.
 - **Historial paginado**: `GET /applications/:id/events`; el detalle incluye como máximo los 100 eventos más recientes.
-- **Estadísticas**: resumen por estado y modalidad, tasas de conversión, entrevistas, contactos, serie de 6 meses y tiempo medio hasta aplicar.
+- **Estadísticas**: resumen por estado y modalidad, tasas de conversión, entrevistas, contactos, serie de 6 meses y tiempo medio hasta aplicar. Incluye el contador público `GET /public/counter` para la home del portafolio (total global o solo de `COUNTER_USER_EMAIL` si está configurado; nunca expone correos).
 - **Documentación OpenAPI 3.1** en `docs/openapi.yaml`, Swagger UI en `/docs` y especificación descargable en `/openapi.json`.
 - **Seed demo idempotente** (`npm run db:seed`) con usuario, 12 postulaciones, contactos, entrevistas e historial coherente; bloqueado en producción y contra bases remotas.
 - **Limpieza de cuentas demo** (`npm run db:cleanup`) con retención configurable, modo `--dry-run` y la misma guarda de base local que el seed.
@@ -70,7 +70,7 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **CORS con allowlist** configurable por `CORS_ORIGINS`, preflight con caché y `X-Request-Id` expuesto al frontend.
 - **Logs JSON con `pino`**, id de correlación por petición, redacción de credenciales, URL sin query string y errores sin campos internos de PostgreSQL.
 - **Rate limit** de `/auth` (20 intentos por IP cada 15 minutos), `/public/stats` (60 peticiones por IP cada minuto) y escrituras autenticadas (200 por usuario cada 15 minutos; 50 en cuentas demo).
-- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, documentación, seed, limpieza demo, cuenta demo de entrevistas, CORS, logging y rate limit con Vitest y Supertest (153 tests).
+- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, documentación, seed, limpieza demo, cuenta demo de entrevistas, CORS, logging y rate limit con Vitest y Supertest (157 tests).
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
 ### Todavía no implementado
@@ -110,15 +110,15 @@ Cliente HTTP (curl, navegador, frontend)
                 ▼
            src/app.ts
    (middlewares, /health, /ready,
-    /auth, /me, /applications,
-    /stats, /docs, /openapi.json,
-    404 y errores)
+    /auth, /me, /applications, /stats,
+    /public/stats, /public/counter,
+    /docs, /openapi.json, 404 y errores)
                 │
         ┌───────┴──────────────────────────┐
         │                                  │
   src/modules/*                    src/middleware/
-  (auth, applications,             auth, validate, error
-   contacts, interviews)
+  (auth, applications, contacts,   auth, validate, error,
+   interviews, stats)              rate-limit)
   esquemas + servicio + rutas HTTP
         │
         └──────────┐
@@ -338,6 +338,7 @@ CORS_ORIGINS=http://localhost:4321
 DATABASE_URL=postgres://postula:postula@localhost:5432/postula
 ALLOW_DEMO_CLEANUP=0
 ALLOW_DEMO_ACCOUNT_SEED=0
+# COUNTER_USER_EMAIL=
 JWT_SECRET=reemplaza-esto-con-la-salida-de-openssl-rand-hex-32
 ```
 
@@ -350,6 +351,7 @@ JWT_SECRET=reemplaza-esto-con-la-salida-de-openssl-rand-hex-32
 | `DATABASE_URL` | Sí | — | Cadena de conexión a PostgreSQL. Debe empezar por `postgres://` o `postgresql://`. |
 | `ALLOW_DEMO_CLEANUP` | No | `0` | Solo afecta a `npm run db:cleanup`. En producción debe valer `1` para habilitar la limpieza; en local se ignora porque el host ya debe ser local. |
 | `ALLOW_DEMO_ACCOUNT_SEED` | No | `0` | Solo afecta a `npm run db:demo-interview`. Debe valer `1` en la terminal del dueño (nunca en Render) para generar la cuenta demo de entrevistas en producción. |
+| `COUNTER_USER_EMAIL` | No | — | Cuenta cuyo total usa `GET /public/counter`. Si se omite, el contador suma todas las postulaciones; el correo nunca se expone en la respuesta. |
 | `JWT_SECRET` | Sí | — | Secreto para firmar JWT. Mínimo 32 caracteres; se rechaza el valor de ejemplo. |
 
 La aplicación valida estas variables al arrancar. Si falta una o tiene un formato inválido, el proceso termina con un mensaje de error antes de aceptar peticiones.
@@ -685,6 +687,7 @@ El listado ordena por `fecha` ascendente (las próximas primero) y acepta `limit
 |---|---|---|---|
 | `GET` | `/stats` | Sí | Resumen del usuario autenticado. |
 | `GET` | `/public/stats` | No | Agregados globales sin datos personales. |
+| `GET` | `/public/counter` | No | Contador público de postulaciones (global o solo de `COUNTER_USER_EMAIL`). |
 
 ```bash
 curl http://localhost:3000/stats \
@@ -703,6 +706,8 @@ curl http://localhost:3000/public/stats
 - Tiempo medio en días hasta aplicar.
 
 `/public/stats` solo expone `postulaciones`, `entrevistas`, `ofertas`, `empresas` y `actualizado_en`; nunca nombres, correos, IDs ni empresas concretas. Responde con `Cache-Control: public, max-age=60`.
+
+`/public/counter` solo expone `{ postulaciones }`: el total de todas las cuentas o, si `COUNTER_USER_EMAIL` está configurado, solo el de esa cuenta. Nunca expone el correo usado para filtrar. Responde con la misma caché pública de 60 segundos.
 
 ### Documentación de la API
 
@@ -833,12 +838,12 @@ Render inyecta `PORT` automáticamente. La aplicación escucha en `0.0.0.0` para
 
 `CORS_ORIGINS` está configurado con el origen público definitivo, `https://chaggy-dev.pages.dev`: la demo vive en `/proyectos/postula/demo/` de ese sitio y no se usará dominio propio. Las peticiones sin `Origin` (curl, health checks) se permiten igual; `http://localhost:4321` solo aplica en desarrollo.
 
-El deploy publica en `/openapi.json` la versión de `package.json`. El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me` y la `1.2.0` añade paginación de subrecursos y eventos, rate limit de escrituras y limpieza demo. Hace falta un redespliegue para reflejar la versión actual en producción.
+El deploy publica en `/openapi.json` la versión de `package.json` (hoy `1.3.0`, ya desplegada). El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me`, la `1.2.0` paginación de subrecursos y eventos, rate limit de escrituras, limpieza demo y la cuenta demo de entrevistas con topes, y la `1.3.0` el contador público `/public/counter`. Cada push a `main` redespliega automáticamente en Render.
 
 ### Neon
 
 - PostgreSQL 18 administrado.
-- Base `neondb`, rama `main`.
+- Base `neondb`, rama `postula` (la única branch del proyecto).
 - Para la API se usa la conexión **pooled** (host con `-pooler`).
 - Las migraciones deben aplicarse con la conexión **directa**, sin `-pooler`, antes de usar auth en producción. El runner aborta si detecta `-pooler` en `DATABASE_URL`.
 
@@ -1051,8 +1056,8 @@ La suite de integración necesita PostgreSQL. Levanta el contenedor (`docker com
 | Semana 3 | Completada | Contactos y entrevistas con ownership en dos niveles, validación de fechas y tests. |
 | Semana 4 | Completada | Estadísticas privadas, agregados públicos con caché y tests. |
 | Semana 5 | Completada | Swagger/OpenAPI, seed demo, CORS, logging, README final y tag `v1.0.0`. |
-| Semana 6 | Siguiente | Sitio web con Astro en repo separado (`chaggy-dev`) con la demo de Postula. |
-| Semana 7 | Pendiente | Refactor y mejoras de TypeScript. |
+| Semana 6 | Completada | Sitio web con Astro en repo separado (`chaggy-dev`), publicado en Cloudflare Pages, con la demo de Postula en español e inglés. |
+| Semana 7 | Completada | Refactor y mejoras de TypeScript (helpers compartidos P1 en la 1.2.0; pulido y QA final en diciembre de 2026). |
 | Semana 8 | Pendiente | Uso real, retroalimentación y ajustes. |
 | Semana 9 | Pendiente | Aplicar + iterar; bitácora de aprendizaje. |
 | Post-v1 | Opcional | Importar vacantes por URL, buscar vacantes en fuentes permitidas y postulación asistida; orden y tags por definir tras `v1.0.0`. |

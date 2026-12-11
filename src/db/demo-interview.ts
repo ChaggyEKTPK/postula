@@ -4,6 +4,7 @@ import { isDemoEmail } from '../lib/demo.js';
 import { hashPassword } from '../lib/password.js';
 import { pool } from './pool.js';
 import { assertDemoInterviewTarget } from './safety.js';
+import { insertApplication, type ApplicationSeed } from './seed.js';
 import { withTransaction } from './transaction.js';
 
 /**
@@ -19,6 +20,8 @@ import { withTransaction } from './transaction.js';
  *
  * El dataset es pequeño y con fechas relativas a hoy, para que las
  * estadísticas e historial se vean coherentes cualquier día que se genere.
+ * La inserción de postulaciones con historial reutiliza la del seed
+ * (`insertApplication`) para no mantener dos implementaciones.
  */
 
 /** Correo fijo de la cuenta demo de entrevista. */
@@ -74,10 +77,17 @@ type DemoEventSeed = {
   daysAgo: number;
 };
 
-/** Postulación demo con su historial ya cerrado y, si aplica, contacto/entrevista. */
+/**
+ * Postulación demo con su historial ya cerrado y, si aplica, contacto/entrevista.
+ *
+ * Sus eventos usan `daysAgo` (antigüedad de cada evento); al insertar se
+ * convierten a la forma del seed (`daysAfter` desde la creación) para
+ * reutilizar `insertApplication` sin duplicar el INSERT con historial.
+ */
 type DemoApplicationSeed = {
   empresa: string;
   puesto: string;
+  url: string;
   modalidad: string;
   ubicacion: string;
   salarioMin: number;
@@ -86,8 +96,6 @@ type DemoApplicationSeed = {
   fuente: string;
   notas: string;
   daysAgo: number;
-  /** Días atrás en que quedó `aplicado`; `null` si aún no aplica. */
-  appliedDaysAgo: number | null;
   events: DemoEventSeed[];
   contact?: {
     nombre: string;
@@ -108,6 +116,7 @@ const DEMO_APPLICATIONS: DemoApplicationSeed[] = [
   {
     empresa: 'Acme',
     puesto: 'Backend Developer',
+    url: 'https://acme.example/jobs/backend',
     modalidad: 'remoto',
     ubicacion: 'CDMX',
     salarioMin: 35000,
@@ -116,7 +125,6 @@ const DEMO_APPLICATIONS: DemoApplicationSeed[] = [
     fuente: 'LinkedIn',
     notas: 'Postulación demo de entrevista.',
     daysAgo: 2,
-    appliedDaysAgo: 1,
     events: [
       { estado: 'guardada', nota: 'Vacante guardada para revisar con calma.', daysAgo: 2 },
       { estado: 'aplicado', nota: 'CV y carta enviados.', daysAgo: 1 },
@@ -125,6 +133,7 @@ const DEMO_APPLICATIONS: DemoApplicationSeed[] = [
   {
     empresa: 'Globex',
     puesto: 'Node.js Developer',
+    url: 'https://globex.example/jobs/node',
     modalidad: 'hibrido',
     ubicacion: 'Guadalajara',
     salarioMin: 40000,
@@ -133,7 +142,6 @@ const DEMO_APPLICATIONS: DemoApplicationSeed[] = [
     fuente: 'Referido',
     notas: 'Proceso demo con contacto y entrevista agendada.',
     daysAgo: 12,
-    appliedDaysAgo: 10,
     events: [
       { estado: 'guardada', nota: 'Guardada desde el portal de la empresa.', daysAgo: 12 },
       { estado: 'aplicado', nota: 'Aplicación enviada.', daysAgo: 10 },
@@ -154,6 +162,7 @@ const DEMO_APPLICATIONS: DemoApplicationSeed[] = [
   {
     empresa: 'Initech',
     puesto: 'TypeScript Developer',
+    url: 'https://initech.example/jobs/typescript',
     modalidad: 'remoto',
     ubicacion: 'Monterrey',
     salarioMin: 60000,
@@ -162,7 +171,6 @@ const DEMO_APPLICATIONS: DemoApplicationSeed[] = [
     fuente: 'LinkedIn',
     notas: 'Ejemplo de proceso completo hasta oferta.',
     daysAgo: 20,
-    appliedDaysAgo: 18,
     events: [
       { estado: 'guardada', nota: null, daysAgo: 20 },
       { estado: 'aplicado', nota: null, daysAgo: 18 },
@@ -173,69 +181,40 @@ const DEMO_APPLICATIONS: DemoApplicationSeed[] = [
   },
 ];
 
-/** Inserta una postulación demo con su historial, contacto y entrevista si los trae la semilla. */
-async function insertDemoApplication(
+/**
+ * Convierte la semilla demo (eventos por antigüedad) a la forma del seed
+ * (`daysAfter` = días desde la creación de la postulación).
+ *
+ * `insertApplication` deriva `aplicado_en` del primer evento `aplicado`,
+ * así que no hace falta declararlo aparte.
+ */
+function toApplicationSeed(seed: DemoApplicationSeed): ApplicationSeed {
+  return {
+    empresa: seed.empresa,
+    puesto: seed.puesto,
+    url: seed.url,
+    modalidad: seed.modalidad as ApplicationSeed['modalidad'],
+    ubicacion: seed.ubicacion,
+    salario_min: seed.salarioMin,
+    salario_max: seed.salarioMax,
+    moneda: seed.moneda,
+    fuente: seed.fuente,
+    notas: seed.notas,
+    daysAgo: seed.daysAgo,
+    events: seed.events.map((event) => ({
+      estado: event.estado as ApplicationSeed['events'][number]['estado'],
+      daysAfter: seed.daysAgo - event.daysAgo,
+      nota: event.nota ?? undefined,
+    })),
+  };
+}
+
+/** Inserta el contacto y la entrevista opcionales de una postulación demo ya creada. */
+async function insertDemoExtras(
   client: PoolClient,
-  userId: string,
+  applicationId: string,
   seed: DemoApplicationSeed,
-): Promise<string> {
-  const lastEvent = seed.events.at(-1);
-  const lastDaysAgo = seed.events.reduce(
-    (min, event) => Math.min(min, event.daysAgo),
-    seed.daysAgo,
-  );
-
-  if (!lastEvent) {
-    throw new Error(`La postulación demo de ${seed.empresa} no tiene eventos`);
-  }
-
-  const result = await client.query<{ id: string }>(
-    `INSERT INTO applications (
-       user_id, empresa, puesto, url, modalidad, ubicacion,
-       salario_min, salario_max, moneda, estado, fuente, notas,
-       aplicado_en, created_at, updated_at
-     )
-     VALUES (
-       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-       CASE WHEN $13::int IS NULL THEN NULL ELSE CURRENT_DATE - $13::int END,
-       now() - make_interval(days => $14::int),
-       now() - make_interval(days => $15::int)
-     )
-     RETURNING id`,
-    [
-      userId,
-      seed.empresa,
-      seed.puesto,
-      null,
-      seed.modalidad,
-      seed.ubicacion,
-      seed.salarioMin,
-      seed.salarioMax,
-      seed.moneda,
-      lastEvent.estado,
-      seed.fuente,
-      seed.notas,
-      seed.appliedDaysAgo,
-      seed.daysAgo,
-      lastDaysAgo,
-    ],
-  );
-
-  const applicationId = result.rows[0]!.id;
-  let previous: string | null = null;
-
-  for (const event of seed.events) {
-    await client.query(
-      `INSERT INTO application_events (
-         application_id, estado_anterior, estado_nuevo, nota, created_at
-       )
-       VALUES ($1, $2, $3, $4, now() - make_interval(days => $5::int))`,
-      [applicationId, previous, event.estado, event.nota, event.daysAgo],
-    );
-
-    previous = event.estado;
-  }
-
+): Promise<void> {
   if (seed.contact) {
     await client.query(
       `INSERT INTO contacts (application_id, nombre, rol, email)
@@ -259,8 +238,6 @@ async function insertDemoApplication(
       ],
     );
   }
-
-  return applicationId;
 }
 
 /**
@@ -332,7 +309,13 @@ export async function createDemoInterviewAccount(
     const userId = inserted.rows[0]!.id;
 
     for (const seed of DEMO_APPLICATIONS) {
-      await insertDemoApplication(client, userId, seed);
+      const applicationId = await insertApplication(
+        client,
+        userId,
+        toApplicationSeed(seed),
+      );
+
+      await insertDemoExtras(client, applicationId, seed);
     }
 
     return { userId, existed: (previous.rowCount ?? 0) > 0 };
