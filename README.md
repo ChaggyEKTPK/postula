@@ -825,12 +825,13 @@ Variables configuradas en Render:
 |---|---|
 | `NODE_ENV` | `production` |
 | `DATABASE_URL` | Cadena pooled de Neon con `sslmode=require`. |
-| `ALLOW_DEMO_CLEANUP` | `0` en la API. El servicio de cron de limpieza define `1` en su propio entorno. |
+| `CORS_ORIGINS` | `https://chaggy-dev.pages.dev` |
+| `ALLOW_DEMO_CLEANUP` | `0` en la API. GitHub Actions define `1` en su propio entorno para la limpieza diaria. |
 | `JWT_SECRET` | Secreto de producción, distinto al local. |
 
 Render inyecta `PORT` automáticamente. La aplicación escucha en `0.0.0.0` para que el proxy de Render pueda alcanzarla.
 
-`CORS_ORIGINS` queda pendiente: se configurará con el dominio del sitio cuando la web esté levantada. Hasta entonces, en producción solo funcionan las peticiones sin `Origin` (curl, health checks); `http://localhost:4321` se permite únicamente en desarrollo.
+`CORS_ORIGINS` está configurado con el origen público definitivo, `https://chaggy-dev.pages.dev`: la demo vive en `/proyectos/postula/demo/` de ese sitio y no se usará dominio propio. Las peticiones sin `Origin` (curl, health checks) se permiten igual; `http://localhost:4321` solo aplica en desarrollo.
 
 El deploy publica en `/openapi.json` la versión de `package.json`. El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me` y la `1.2.0` añade paginación de subrecursos y eventos, rate limit de escrituras y limpieza demo. Hace falta un redespliegue para reflejar la versión actual en producción.
 
