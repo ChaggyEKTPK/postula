@@ -68,12 +68,12 @@ jobs:
     steps:
       # Paso 1 — Descargar el código del repo en la máquina virtual.
       # Sin esto no existen package.json ni el script de limpieza.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # Paso 2 — Instalar Node.js 22 (el mismo rango que pide el
       # proyecto: engines >=22.9) y activar la caché de npm para
       # que las siguientes corridas instalen más rápido.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
