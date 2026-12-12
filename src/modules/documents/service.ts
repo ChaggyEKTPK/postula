@@ -1,0 +1,380 @@
+import { pool } from '../../db/pool.js';
+import {
+  DEMO_MAX_DOCUMENTS_PER_APPLICATION,
+  isDemoUser,
+} from '../../lib/demo.js';
+import {
+  BadRequestError,
+  ForbiddenError,
+  NotFoundError,
+} from '../../lib/errors.js';
+import { ensureApplicationOwned } from '../../lib/ownership.js';
+import { decodeCursor, encodeCursor } from '../../lib/pagination.js';
+import type { PaginationQuery } from '../../lib/pagination.js';
+import { buildUpdateSet } from '../../lib/sql.js';
+import type {
+  CreateDocumentInput,
+  DocumentTipo,
+  UpdateDocumentInput,
+} from './schemas.js';
+
+/**
+ * Lógica de negocio de documentos de la postulación asistida.
+ *
+ * Ownership en dos niveles, igual que contactos: el documento pertenece a
+ * una postulación y la postulación al usuario. Cualquier combinación que
+ * no cumpla responde 404.
+ *
+ * El contenido inicial lo genera el servidor con plantillas deterministas
+ * (`buildDocumentTemplate`) desde los datos ya guardados de la postulación
+ * —y la descripción de la vacante si vino de una importación—. Sin IA y sin
+ * inventar experiencia: los huecos personales quedan como marcadores
+ * `[Completa: …]` para que la persona los rellene al editar.
+ */
+
+const COLUMNS = `id, application_id, tipo, titulo, contenido, created_at, updated_at`;
+
+/** Columnas editables por PATCH (allowlist del SQL). */
+const UPDATE_COLUMNS = ['titulo', 'contenido'] as const;
+
+/** Largo máximo del extracto de la vacante que entra en la carta. */
+const EXCERPT_MAX = 1200;
+
+export type Document = {
+  id: string;
+  application_id: string;
+  tipo: DocumentTipo;
+  titulo: string;
+  contenido: string;
+  created_at: Date;
+  updated_at: Date;
+};
+
+export type ListDocumentsResult = {
+  documents: Document[];
+  nextCursor: string | null;
+};
+
+/** Datos de la postulación que alimentan las plantillas. */
+export type TemplateData = {
+  empresa: string;
+  puesto: string;
+  url: string | null;
+  modalidad: string | null;
+  ubicacion: string | null;
+  salario_min: number | null;
+  salario_max: number | null;
+  moneda: string;
+  notas: string | null;
+};
+
+/** Texto de salario para las plantillas, o «a convenir» si no hay datos. */
+function salaryText(datos: TemplateData): string {
+  if (datos.salario_min !== null && datos.salario_max !== null) {
+    return `${datos.salario_min} – ${datos.salario_max} ${datos.moneda}`;
+  }
+
+  if (datos.salario_min !== null) {
+    return `desde ${datos.salario_min} ${datos.moneda}`;
+  }
+
+  return 'a convenir';
+}
+
+/** Extracto recortado de un texto largo, para no copiar la vacante entera. */
+function excerpt(text: string | null | undefined): string | null {
+  if (!text) {
+    return null;
+  }
+
+  const trimmed = text.trim();
+
+  if (trimmed === '') {
+    return null;
+  }
+
+  return trimmed.length > EXCERPT_MAX
+    ? `${trimmed.slice(0, EXCERPT_MAX)}…`
+    : trimmed;
+}
+
+/**
+ * Genera el borrador inicial de un documento desde los datos guardados.
+ *
+ * Pura y determinista: mismos datos, mismo texto. `extra` es la descripción
+ * de la vacante de origen (si la postulación nació de una importación) y
+ * `nombreUsuario` firma la carta cuando se conoce. Para `otro` devuelve
+ * cadena vacía: ese documento empieza en blanco.
+ */
+export function buildDocumentTemplate(
+  tipo: DocumentTipo,
+  datos: TemplateData,
+  extra?: string | null,
+  nombreUsuario?: string | null,
+): string {
+  if (tipo === 'otro') {
+    return '';
+  }
+
+  const vacante = excerpt(extra) ?? excerpt(datos.notas);
+  const lineasVacante = vacante
+    ? [
+        '',
+        `La vacante indica: ${vacante}`,
+        '',
+      ]
+    : [];
+
+  if (tipo === 'cv') {
+    return [
+      datos.puesto,
+      datos.empresa,
+      '',
+      `Ubicación: ${datos.ubicacion ?? '—'} · Modalidad: ${datos.modalidad ?? '—'}`,
+      `Salario: ${salaryText(datos)}`,
+      `Enlace: ${datos.url ?? '—'}`,
+      '',
+      'Extracto / notas',
+      datos.notas ?? '—',
+      ...lineasVacante,
+      'Experiencia',
+      '[Completa: empresas anteriores, logros medibles y herramientas usadas]',
+      '',
+      'Habilidades',
+      '[Completa: lenguajes, frameworks y herramientas principales]',
+      '',
+      'Formación',
+      '[Completa: título, institución y año]',
+      '',
+    ].join('\n');
+  }
+
+  return [
+    `Estimado equipo de ${datos.empresa}:`,
+    '',
+    `Me permito postularme al puesto de ${datos.puesto}` +
+      `${datos.ubicacion ? ` (${datos.ubicacion})` : ''}` +
+      `${datos.modalidad ? `, en modalidad ${datos.modalidad}` : ''}.`,
+    ...lineasVacante,
+    '[Agrega aquí tu experiencia relevante para este puesto: logros, herramientas y resultados medibles.]',
+    '',
+    'Quedo atento a la posibilidad de conversar sobre cómo puedo aportar al equipo.',
+    '',
+    'Atentamente,',
+    nombreUsuario ?? '[Tu nombre]',
+    '',
+  ].join('\n');
+}
+
+/**
+ * Lista los documentos de una postulación del usuario, del más antiguo al
+ * más nuevo, con paginación keyset (`limit`/`cursor`).
+ */
+export async function listDocuments(
+  userId: string,
+  applicationId: string,
+  query: PaginationQuery,
+): Promise<ListDocumentsResult> {
+  await ensureApplicationOwned(userId, applicationId);
+
+  const params: unknown[] = [applicationId];
+  let cursorCondition = '';
+
+  if (query.cursor) {
+    const cursor = decodeCursor(query.cursor);
+
+    params.push(cursor.value);
+    const createdAt = `$${params.length}`;
+    params.push(cursor.id);
+    const id = `$${params.length}`;
+
+    cursorCondition = `AND (date_trunc('milliseconds', created_at), id) > (${createdAt}::timestamptz, ${id}::uuid)`;
+  }
+
+  params.push(query.limit + 1);
+  const limit = `$${params.length}`;
+
+  const result = await pool.query<Document>(
+    `SELECT ${COLUMNS}
+     FROM application_documents
+     WHERE application_id = $1 ${cursorCondition}
+     ORDER BY date_trunc('milliseconds', created_at) ASC, id ASC
+     LIMIT ${limit}`,
+    params,
+  );
+
+  const hasMore = result.rows.length > query.limit;
+  const documents = hasMore ? result.rows.slice(0, query.limit) : result.rows;
+  const last = documents.at(-1);
+
+  return {
+    documents,
+    nextCursor:
+      hasMore && last ? encodeCursor(last.created_at, last.id) : null,
+  };
+}
+
+/**
+ * Crea un documento: el `contenido` enviado manda; si no viene, se genera
+ * la plantilla del tipo desde los datos de la postulación.
+ *
+ * La postulación se lee ya filtrada por usuario, así que una ajena responde
+ * 404 igual que una inexistente, y de paso salen los datos de la plantilla.
+ */
+export async function createDocument(
+  userId: string,
+  applicationId: string,
+  input: CreateDocumentInput,
+): Promise<Document> {
+  const application = await pool.query<
+    TemplateData & { job_posting_id: string | null }
+  >(
+    `SELECT empresa, puesto, url, modalidad, ubicacion,
+            salario_min, salario_max, moneda, notas, job_posting_id
+     FROM applications
+     WHERE id = $1 AND user_id = $2`,
+    [applicationId, userId],
+  );
+
+  const datos = application.rows[0];
+
+  if (!datos) {
+    throw new NotFoundError('Postulación no encontrada');
+  }
+
+  if (await isDemoUser(userId)) {
+    const count = await pool.query<{ total: number }>(
+      'SELECT COUNT(*)::int AS total FROM application_documents WHERE application_id = $1',
+      [applicationId],
+    );
+
+    if (count.rows[0]!.total >= DEMO_MAX_DOCUMENTS_PER_APPLICATION) {
+      throw new ForbiddenError(
+        `La cuenta demo alcanzó el máximo de ${DEMO_MAX_DOCUMENTS_PER_APPLICATION} documentos por postulación`,
+      );
+    }
+  }
+
+  let contenido = input.contenido;
+
+  if (contenido === undefined) {
+    let descripcionVacante: string | null = null;
+
+    if (datos.job_posting_id) {
+      const posting = await pool.query<{ description: string | null }>(
+        'SELECT description FROM job_postings WHERE id = $1 AND user_id = $2',
+        [datos.job_posting_id, userId],
+      );
+
+      descripcionVacante = posting.rows[0]?.description ?? null;
+    }
+
+    let nombreUsuario: string | null = null;
+
+    if (input.tipo === 'carta') {
+      const user = await pool.query<{ nombre: string }>(
+        'SELECT nombre FROM users WHERE id = $1',
+        [userId],
+      );
+
+      nombreUsuario = user.rows[0]?.nombre ?? null;
+    }
+
+    contenido = buildDocumentTemplate(
+      input.tipo,
+      datos,
+      descripcionVacante,
+      nombreUsuario,
+    );
+  }
+
+  const titulo =
+    input.titulo ??
+    (input.tipo === 'cv'
+      ? `CV — ${datos.puesto}`
+      : input.tipo === 'carta'
+        ? `Carta — ${datos.empresa}`
+        : 'Documento');
+
+  const result = await pool.query<Document>(
+    `INSERT INTO application_documents (application_id, tipo, titulo, contenido)
+     VALUES ($1, $2, $3, $4)
+     RETURNING ${COLUMNS}`,
+    [applicationId, input.tipo, titulo, contenido],
+  );
+
+  return result.rows[0]!;
+}
+
+/**
+ * Actualiza título y/o contenido de un documento (al menos uno).
+ *
+ * El `UPDATE ... WHERE EXISTS` comprueba el ownership en la misma consulta;
+ * si no actualiza nada, responde 404 sin filtrar el motivo.
+ */
+export async function updateDocument(
+  userId: string,
+  applicationId: string,
+  documentId: string,
+  input: UpdateDocumentInput,
+): Promise<Document> {
+  const params: unknown[] = [documentId, applicationId];
+
+  const { assignments, values } = buildUpdateSet(
+    input,
+    UPDATE_COLUMNS,
+    params.length + 1,
+  );
+
+  params.push(...values);
+
+  if (assignments.length === 0) {
+    throw new BadRequestError('Envía al menos un campo para actualizar');
+  }
+
+  params.push(userId);
+  const userIdParam = `$${params.length}`;
+
+  const result = await pool.query<Document>(
+    `UPDATE application_documents
+     SET ${assignments.join(', ')}
+     WHERE id = $1
+       AND application_id = $2
+       AND EXISTS (
+         SELECT 1 FROM applications
+         WHERE id = $2 AND user_id = ${userIdParam}
+       )
+     RETURNING ${COLUMNS}`,
+    params,
+  );
+
+  const document = result.rows[0];
+
+  if (!document) {
+    throw new NotFoundError('Documento no encontrado');
+  }
+
+  return document;
+}
+
+/** Borra un documento de una postulación del usuario (404 si no era suyo). */
+export async function deleteDocument(
+  userId: string,
+  applicationId: string,
+  documentId: string,
+): Promise<void> {
+  const result = await pool.query(
+    `DELETE FROM application_documents
+     WHERE id = $1
+       AND application_id = $2
+       AND EXISTS (
+         SELECT 1 FROM applications
+         WHERE id = $2 AND user_id = $3
+       )`,
+    [documentId, applicationId, userId],
+  );
+
+  if (result.rowCount === 0) {
+    throw new NotFoundError('Documento no encontrado');
+  }
+}

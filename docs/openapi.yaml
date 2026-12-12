@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Postula API
-  version: 1.5.0
+  version: 1.6.0
   description: |
     API REST para registrar y dar seguimiento a postulaciones de empleo:
     empresas, puestos, estados, contactos, entrevistas y estadísticas.
@@ -670,6 +670,201 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+  /applications/{id}/documents:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+    get:
+      tags: [Postulaciones]
+      summary: Listar documentos de la postulación
+      description: |
+        Documentos de la postulación asistida, del más antiguo al más nuevo.
+        La paginación es keyset: envía `nextCursor` en `cursor`.
+      operationId: listDocuments
+      parameters:
+        - $ref: '#/components/parameters/PaginationLimit'
+        - $ref: '#/components/parameters/PaginationCursor'
+      responses:
+        '200':
+          description: Página de documentos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Postulaciones]
+      summary: Crear un documento asistido
+      description: |
+        Crea un documento (`cv`, `carta` u `otro`). Si no envías `contenido`,
+        el servidor genera una plantilla determinista con los datos guardados
+        de la postulación (y la descripción de la vacante si vino de una
+        importación); los huecos personales quedan como marcadores para
+        editar. Sin `titulo`, se deriva del tipo y el puesto/empresa.
+      operationId: createDocument
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocumentCreate'
+            examples:
+              cv:
+                summary: CV generado por plantilla
+                value:
+                  tipo: cv
+              carta:
+                summary: Carta generada por plantilla
+                value:
+                  tipo: carta
+      responses:
+        '201':
+          description: Documento creado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /applications/{id}/documents/{documentId}:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+      - $ref: '#/components/parameters/DocumentId'
+    patch:
+      tags: [Postulaciones]
+      summary: Editar un documento
+      description: Actualiza `titulo` y/o `contenido`. El `tipo` no se edita; para otro tipo se crea otro documento.
+      operationId: updateDocument
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DocumentUpdate'
+      responses:
+        '200':
+          description: Documento actualizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Postulaciones]
+      summary: Eliminar un documento
+      operationId: deleteDocument
+      responses:
+        '204':
+          description: Documento eliminado.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /applications/{id}/checklist:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+    get:
+      tags: [Postulaciones]
+      summary: Listar el checklist de la postulación
+      description: |
+        Pasos completos de la postulación, ordenados por `orden`. Sin
+        paginación: un checklist humano es corto y se devuelve entero.
+      operationId: listChecklistItems
+      responses:
+        '200':
+          description: Checklist completo.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChecklistList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Postulaciones]
+      summary: Agregar un paso al checklist
+      description: Sin `orden`, el paso se agrega al final.
+      operationId: createChecklistItem
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChecklistCreate'
+            example:
+              texto: Enviar segunda carta de seguimiento
+      responses:
+        '201':
+          description: Paso creado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChecklistItemResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /applications/{id}/checklist/{itemId}:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+      - $ref: '#/components/parameters/ChecklistItemId'
+    patch:
+      tags: [Postulaciones]
+      summary: Editar un paso del checklist
+      description: Actualiza `texto`, `completado` y/o `orden` (al menos un campo).
+      operationId: updateChecklistItem
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChecklistUpdate'
+            example:
+              completado: true
+      responses:
+        '200':
+          description: Paso actualizado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChecklistItemResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Postulaciones]
+      summary: Eliminar un paso del checklist
+      operationId: deleteChecklistItem
+      responses:
+        '204':
+          description: Paso eliminado.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
   /job-postings/import-url:
     post:
       tags: [Vacantes]
@@ -1047,6 +1242,22 @@ components:
       in: path
       required: true
       description: UUID de la vacante importada.
+      schema:
+        type: string
+        format: uuid
+    DocumentId:
+      name: documentId
+      in: path
+      required: true
+      description: UUID del documento.
+      schema:
+        type: string
+        format: uuid
+    ChecklistItemId:
+      name: itemId
+      in: path
+      required: true
+      description: UUID del paso del checklist.
       schema:
         type: string
         format: uuid
@@ -2045,3 +2256,158 @@ components:
         nextCursor:
           type: [string, 'null']
           description: Cursor para la siguiente página, o `null` si no hay más.
+    Document:
+      type: object
+      required:
+        - id
+        - application_id
+        - tipo
+        - titulo
+        - contenido
+        - created_at
+        - updated_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        application_id:
+          type: string
+          format: uuid
+        tipo:
+          type: string
+          enum: [cv, carta, otro]
+        titulo:
+          type: string
+          maxLength: 200
+        contenido:
+          type: string
+          maxLength: 20000
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    DocumentCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        tipo:
+          type: string
+          enum: [cv, carta, otro]
+          default: otro
+        titulo:
+          type: string
+          maxLength: 200
+          description: Si se omite, se deriva del tipo y la postulación.
+        contenido:
+          type: string
+          maxLength: 20000
+          description: Si se omite, el servidor genera la plantilla del tipo.
+    DocumentUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        titulo:
+          type: string
+          minLength: 1
+          maxLength: 200
+        contenido:
+          type: string
+          maxLength: 20000
+    DocumentResponse:
+      type: object
+      required: [document]
+      additionalProperties: false
+      properties:
+        document:
+          $ref: '#/components/schemas/Document'
+    DocumentList:
+      type: object
+      required: [documents, nextCursor]
+      additionalProperties: false
+      properties:
+        documents:
+          type: array
+          items:
+            $ref: '#/components/schemas/Document'
+        nextCursor:
+          type: [string, 'null']
+          description: Cursor para la siguiente página, o `null` si no hay más.
+    ChecklistItem:
+      type: object
+      required:
+        - id
+        - application_id
+        - texto
+        - completado
+        - orden
+        - created_at
+        - updated_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        application_id:
+          type: string
+          format: uuid
+        texto:
+          type: string
+          maxLength: 200
+        completado:
+          type: boolean
+        orden:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ChecklistCreate:
+      type: object
+      required: [texto]
+      additionalProperties: false
+      properties:
+        texto:
+          type: string
+          minLength: 1
+          maxLength: 200
+        orden:
+          type: integer
+          minimum: 0
+          description: Si se omite, el paso va al final.
+    ChecklistUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        texto:
+          type: string
+          minLength: 1
+          maxLength: 200
+        completado:
+          type: boolean
+        orden:
+          type: integer
+          minimum: 0
+    ChecklistItemResponse:
+      type: object
+      required: [item]
+      additionalProperties: false
+      properties:
+        item:
+          $ref: '#/components/schemas/ChecklistItem'
+    ChecklistList:
+      type: object
+      required: [checklistItems]
+      additionalProperties: false
+      properties:
+        checklistItems:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChecklistItem'

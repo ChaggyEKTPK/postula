@@ -11,7 +11,9 @@ import {
 } from '../../middleware/validate.js';
 import { paginationQuerySchema } from '../../lib/pagination.js';
 import type { PaginationQuery } from '../../lib/pagination.js';
+import { checklistRouter } from '../checklist/routes.js';
 import { contactsRouter } from '../contacts/routes.js';
+import { documentsRouter } from '../documents/routes.js';
 import { interviewsRouter } from '../interviews/routes.js';
 import {
   applicationIdSchema,
@@ -51,6 +53,8 @@ applicationsRouter.use(limitDemoWrites);
 // Subrecursos anidados. Cada router valida el `:id` y el ownership.
 applicationsRouter.use('/:id/contacts', contactsRouter);
 applicationsRouter.use('/:id/interviews', interviewsRouter);
+applicationsRouter.use('/:id/documents', documentsRouter);
+applicationsRouter.use('/:id/checklist', checklistRouter);
 
 /**
  * Express 5 tipa los params como `string | string[]`. `validateParams` ya

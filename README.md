@@ -7,7 +7,7 @@ API REST para registrar y dar seguimiento a postulaciones de empleo: empresas, p
 El objetivo es contar con una herramienta personal para organizar la búsqueda de trabajo y, al mismo tiempo, servir como proyecto de portafolio backend construido con TypeScript, Express y PostgreSQL.
 
 > **Última actualización:** 11 de diciembre de 2026.
-> **Versión del contrato:** 1.5.0 (consultable en `/openapi.json`).
+> **Versión del contrato:** 1.6.0 (consultable en `/openapi.json`).
 
 ---
 
@@ -55,6 +55,7 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - Migración `003_contacts_interviews.sql`: `updated_at` y triggers para contactos y entrevistas.
 - Migración `004_job_postings.sql`: tabla de vacantes importadas, con único `(user_id, url)` y trigger `updated_at`.
 - Migración `005_job_posting_conversion.sql`: vínculo `applications.job_posting_id` (índice único parcial) y `job_postings.converted_at`.
+- Migración `006_assisted_application.sql`: tablas `application_documents` y `application_checklist_items`, con triggers `updated_at`.
 - Tipos de Express para `req.user`.
 - Configuración de build y ejecución en producción.
 - Despliegue de la API en **Render** y base de datos administrada en **Neon**.
@@ -65,6 +66,7 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **Contactos y entrevistas** anidados a cada postulación, con ownership en dos niveles, validación de fechas ISO 8601 y listados paginados.
 - **Historial paginado**: `GET /applications/:id/events`; el detalle incluye como máximo los 100 eventos más recientes.
 - **Vacantes importadas por URL** (`POST /job-postings/import-url`, post-v1 Fase 1): descarga anti-SSRF (solo http/https sin credenciales, DNS público obligatorio, redirects revalidados, timeout de 8 s y tope de 512 KB), extracción JSON-LD/OpenGraph y borrador persistido con reimportación idempotente. Listado paginado con filtros (`q`, `empresa`, `modalidad`, `ubicacion`, `desde`, `hasta`) y detalle por id. La Fase 2 (`1.5.0`) suma la conversión a postulación enlazada (`POST /job-postings/:id/applications`): copia los campos, usa el host como empresa de respaldo, guarda la URL final de la vacante y no duplica al convertir dos veces (`201` la primera, `200` después). Las cuentas demo topan en 20 borradores.
+- **Postulación asistida** (Fase 3, `1.6.0`): documentos por postulación (`cv`/`carta`/`otro`) con plantillas deterministas generadas en el servidor desde los datos guardados —sin IA— y editables, más checklist de pasos marcables con orden propio. Ownership en dos niveles; topes demo de 5 documentos y 20 pasos por postulación. Nunca envía solicitudes ni guarda credenciales de portales.
 - **Estadísticas**: resumen por estado y modalidad, tasas de conversión, entrevistas, contactos, serie de 6 meses y tiempo medio hasta aplicar. Incluye el contador público `GET /public/counter` para la home del portafolio (total global o solo de `COUNTER_USER_EMAIL` si está configurado; nunca expone correos).
 - **Documentación OpenAPI 3.1** en `docs/openapi.yaml`, Swagger UI en `/docs` y especificación descargable en `/openapi.json`.
 - **Seed demo idempotente** (`npm run db:seed`) con usuario, 12 postulaciones, contactos, entrevistas e historial coherente; bloqueado en producción y contra bases remotas.
@@ -73,12 +75,12 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **CORS con allowlist** configurable por `CORS_ORIGINS`, preflight con caché y `X-Request-Id` expuesto al frontend.
 - **Logs JSON con `pino`**, id de correlación por petición, redacción de credenciales, URL sin query string y errores sin campos internos de PostgreSQL.
 - **Rate limit** de `/auth` (20 intentos por IP cada 15 minutos), `/public/stats` (60 peticiones por IP cada minuto) y escrituras autenticadas (200 por usuario cada 15 minutos; 50 en cuentas demo).
-- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, vacantes importadas, documentación, seed, limpieza demo, cuenta demo de entrevistas, CORS, logging y rate limit con Vitest y Supertest (186 tests).
+- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, vacantes importadas, documentos, checklist, documentación, seed, limpieza demo, cuenta demo de entrevistas, CORS, logging y rate limit con Vitest y Supertest (209 tests).
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
 ### Todavía no implementado
 
-- Postulación asistida (post-v1, Fase 3).
+- Nada de la visión post-v1: importación (Fase 1), búsqueda y conversión (Fase 2) y postulación asistida (Fase 3) están implementadas. Lo que sigue es uso real y ajustes (Semana 8 del roadmap).
 
 ### Fuera de alcance de la v1
 
@@ -479,8 +481,10 @@ La migración `004_job_postings.sql` (sin tocar las aplicadas) creó la tabla de
 | Tabla | Propósito |
 |---|---|
 | `job_postings` | Borradores importados por URL: título, empresa, ubicación, modalidad, tipo de empleo, descripción, salario, moneda, fecha de publicación y origen del parseo. Único `(user_id, url)` para reimportar sin duplicar. |
+| `application_documents` | Borradores `cv`/`carta`/`otro` por postulación: título y contenido editable (plantilla inicial del servidor). |
+| `application_checklist_items` | Pasos marcables por postulación: texto, `completado` y `orden`. |
 
-El vínculo vive en `applications.job_posting_id` (migración `005`): al convertir, la postulación guarda el borrador de origen y `job_postings.converted_at` registra cuándo ocurrió. Una vacante puede importarse y no convertirse nunca. Para fases posteriores se evaluarán tablas como `job_searches` (preferencias de búsqueda), `profiles` (perfil para borradores) y `application_documents` (documentos de la postulación asistida).
+El vínculo vive en `applications.job_posting_id` (migración `005`): al convertir, la postulación guarda el borrador de origen y `job_postings.converted_at` registra cuándo ocurrió. Una vacante puede importarse y no convertirse nunca. Para el futuro se evaluarán tablas como `job_searches` (preferencias de búsqueda) y `profiles` (perfil profesional para afinar los borradores generados).
 
 ---
 
@@ -700,6 +704,37 @@ El cuerpo solo acepta `{ "url": "..." }` (http/https, sin credenciales embebidas
 
 Errores propios de la importación: `400` si la URL es inválida o apunta a un host interno, `422` si la página no entrega una vacante reconocible (por ejemplo, un portal que exige JavaScript), `502` si la descarga falla o el sitio responde error, y `403` en cuentas demo que ya tienen 20 borradores. Reimportar la misma URL actualiza el borrador en vez de duplicarlo. El listado acepta además `q` (título, empresa y descripción), `empresa`, `modalidad`, `ubicacion`, `desde` y `hasta`. Convertir un borrador es `POST /job-postings/:id/applications` (sin cuerpo): copia título, empresa, ubicación, modalidad y salario —el host de la URL hace de empresa si el borrador no la trae—, guarda la URL final de la vacante en `url` para volver a ella, crea el evento inicial y marca `converted_at`. Un borrador ajeno o inexistente responde `404`; una cuenta demo sin cupo de postulaciones, `403`.
 
+#### Documentos y checklist
+
+| Método | Ruta | Respuesta |
+|---|---|---|
+| `GET` | `/applications/:id/documents` | `200` con `{ documents, nextCursor }`. |
+| `POST` | `/applications/:id/documents` | `201` con `{ document }`. |
+| `PATCH` | `/applications/:id/documents/:documentId` | `200` con `{ document }`. |
+| `DELETE` | `/applications/:id/documents/:documentId` | `204` sin cuerpo. |
+| `GET` | `/applications/:id/checklist` | `200` con `{ checklistItems }` (completo, por `orden`). |
+| `POST` | `/applications/:id/checklist` | `201` con `{ item }`. |
+| `PATCH` | `/applications/:id/checklist/:itemId` | `200` con `{ item }`. |
+| `DELETE` | `/applications/:id/checklist/:itemId` | `204` sin cuerpo. |
+
+```bash
+# CV generado por plantilla, listo para editar:
+curl -X POST http://localhost:3000/applications/<id>/documents \
+  -H 'Authorization: Bearer <token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"tipo":"cv"}'
+
+# Paso del checklist:
+curl -X POST http://localhost:3000/applications/<id>/checklist \
+  -H 'Authorization: Bearer <token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"texto":"Enviar segunda carta de seguimiento"}'
+```
+
+Al crear un documento solo se pide `tipo` (`cv`, `carta` u `otro`): sin `contenido`, el servidor rellena una plantilla determinista con empresa, puesto, modalidad, ubicación, salario y notas de la postulación —y la descripción de la vacante si nació de una importación—. No hay IA ni experiencia inventada: lo personal queda como marcador (`[Completa: …]`) para rellenar al editar. Enviar `contenido` pisa la plantilla; `tipo` no se edita después (para otro tipo se crea otro documento). Las cuentas demo topan en 5 documentos por postulación (`403` al superarlos).
+
+El checklist guarda pasos cortos y marcables (`completado`), ordenados por `orden` (sin `orden` explícito, el paso nuevo va al final). Las cuentas demo topan en 20 pasos por postulación. Ninguna de las dos rutas envía nada a portales: la persona revisa, edita y envía por su cuenta.
+
 ### Estadísticas
 
 | Método | Ruta | Auth | Respuesta |
@@ -817,6 +852,11 @@ test/
     parse.test.ts       extracción JSON-LD/OpenGraph, rangos privados y URLs
     import.test.ts      importación, redirects, guardas SSRF, 422/502 y ownership
     convert.test.ts     filtros de búsqueda, conversión enlazada e idempotencia
+  documents/
+    template.test.ts    plantillas cv/carta deterministas
+    routes.test.ts      generación, edición, ownership, tope demo y cascada
+  checklist/
+    routes.test.ts      orden, completado, ownership, tope demo y cascada
   stats/
     routes.test.ts      conteos, tasas, serie mensual, aislamiento y endpoint público
   db/
@@ -829,7 +869,7 @@ test/
     rate-limit.test.ts  bloqueo de la petición 61 con 429
 ```
 
-Los tests de integración usan la base indicada en `DATABASE_URL` (PostgreSQL local o el servicio de CI) y solo crean correos con prefijo `test-auth-`, `test-apps-`, `test-contacts-`, `test-interviews-`, `test-jobpostings-`, `test-stats-`, `test-seed-` o `test-cleanup-`; al terminar borran esas filas y, en cascada, sus postulaciones, contactos y entrevistas. Si ejecutas `npm test` sin `.env`, `test/setup.ts` usa `postgres://postula:postula@localhost:5432/postula`.
+Los tests de integración usan la base indicada en `DATABASE_URL` (PostgreSQL local o el servicio de CI) y solo crean correos con prefijo `test-auth-`, `test-apps-`, `test-contacts-`, `test-interviews-`, `test-documents-`, `test-checklist-`, `test-jobpostings-`, `test-jobpostings2-`, `test-stats-`, `test-seed-` o `test-cleanup-`; al terminar borran esas filas y, en cascada, sus postulaciones, contactos y entrevistas. Si ejecutas `npm test` sin `.env`, `test/setup.ts` usa `postgres://postula:postula@localhost:5432/postula`.
 
 Por seguridad, `test/setup.ts` aborta si `DATABASE_URL` no apunta a un host local. En un CI con una base efímera remota hay que definir `ALLOW_REMOTE_TEST_DB=1` de forma explícita.
 
@@ -863,7 +903,7 @@ Render inyecta `PORT` automáticamente. La aplicación escucha en `0.0.0.0` para
 
 `CORS_ORIGINS` está configurado con el origen público definitivo, `https://chaggy-dev.pages.dev`: la demo vive en `/proyectos/postula/demo/` de ese sitio y no se usará dominio propio. Las peticiones sin `Origin` (curl, health checks) se permiten igual; `http://localhost:4321` solo aplica en desarrollo.
 
-El deploy publica en `/openapi.json` la versión de `package.json` (hoy `1.5.0`, pendiente de desplegar al hacer push). El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me`, la `1.2.0` paginación de subrecursos y eventos, rate limit de escrituras, limpieza demo y la cuenta demo de entrevistas con topes, la `1.3.0` el contador público `/public/counter`, la `1.4.0` la importación de vacantes por URL (post-v1, Fase 1) y la `1.5.0` su búsqueda con filtros y conversión a postulación (Fase 2). Cada push a `main` redespliega automáticamente en Render, y las migraciones `004` y `005` deben aplicarse en Neon con la conexión directa antes de usar las rutas nuevas.
+El deploy publica en `/openapi.json` la versión de `package.json` (hoy `1.6.0`, pendiente de desplegar al hacer push). El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me`, la `1.2.0` paginación de subrecursos y eventos, rate limit de escrituras, limpieza demo y la cuenta demo de entrevistas con topes, la `1.3.0` el contador público `/public/counter`, la `1.4.0` la importación de vacantes por URL (post-v1, Fase 1) la `1.5.0` su búsqueda con filtros y conversión a postulación (Fase 2) y la `1.6.0` la postulación asistida (documentos y checklist, Fase 3). Cada push a `main` redespliega automáticamente en Render, y las migraciones `004`, `005` y `006` deben aplicarse en Neon con la conexión directa antes de usar las rutas nuevas.
 
 ### Neon
 
@@ -933,17 +973,20 @@ La importación es **manual**: la persona pega el enlace de una vacante y la API
 | `GET` | `/job-postings/:id` | Ver el detalle de una vacante importada. Implementado (Fase 1). |
 | `POST` | `/job-postings/:id/applications` | Crear una postulación vinculada a la vacante. Implementado (Fase 2, `1.5.0`). |
 
-### Postulación asistida (post-v1, no implementado)
+### Postulación asistida (post-v1, Fase 3 implementada en la `1.6.0`)
 
-La API prepara borradores y checklist; la persona revisa, edita, descarga y envía. **No** hay envío automático, login en portales ni almacenamiento de credenciales.
+La API prepara borradores y checklist; la persona revisa, edita, descarga y envía. **No** hay envío automático, login en portales ni almacenamiento de credenciales. Los borradores nacen de plantillas deterministas (sin IA) y se editan en sitio, sin historial de versiones en esta versión.
 
 | Método | Ruta | Descripción |
 |---|---|---|
-| `POST` | `/applications/:id/assisted-application` | Crear o actualizar el borrador de CV/carta y checklist. |
-| `GET` | `/applications/:id/assisted-application` | Obtener borrador, documentos y checklist. |
-| `GET` | `/applications/:id/documents` | Listar documentos de la postulación. |
-| `POST` | `/applications/:id/documents` | Guardar un documento o una nueva versión. |
-| `DELETE` | `/applications/:id/documents/:docId` | Eliminar un documento. |
+| `GET` | `/applications/:id/documents` | Listar documentos de la postulación (paginado). |
+| `POST` | `/applications/:id/documents` | Crear un documento generando su plantilla (`cv`/`carta`/`otro`). |
+| `PATCH` | `/applications/:id/documents/:documentId` | Editar título y contenido. |
+| `DELETE` | `/applications/:id/documents/:documentId` | Eliminar un documento. |
+| `GET` | `/applications/:id/checklist` | Checklist completo, ordenado por `orden`. |
+| `POST` | `/applications/:id/checklist` | Agregar un paso. |
+| `PATCH` | `/applications/:id/checklist/:itemId` | Editar texto, marca y/o posición. |
+| `DELETE` | `/applications/:id/checklist/:itemId` | Eliminar un paso. |
 
 ### Filtros previstos para `GET /applications`
 
@@ -964,11 +1007,11 @@ La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará d
 
 1. **Importar vacantes por URL** — implementado en la `1.4.0`. La persona pega el enlace de una vacante; la API la descarga con guardas anti-SSRF, normaliza los datos (JSON-LD/OpenGraph) y guarda un borrador. Solo enlaces proporcionados por el usuario; nada de scraping masivo.
 2. **Buscar vacantes** — implementado en la `1.5.0` sobre las vacantes importadas, con filtros por texto, empresa, modalidad, ubicación y fecha, más la conversión a postulación. Si existe una API oficial, esa fuente externa será una mejora posterior. No es una bolsa de trabajo ni un recolector indiscriminado.
-3. **Postulación asistida** — borradores de CV/carta, checklist de preguntas y documentos por postulación. La persona revisa, edita y envía manualmente.
+3. **Postulación asistida** — implementada en la `1.6.0`: borradores de CV/carta generados con plantillas deterministas desde los datos guardados (sin IA) y checklist de pasos marcables, por postulación. La persona revisa, edita y envía manualmente.
 
 **Fuera de alcance:** envío automático a portales, scraping que viole términos de uso, login con credenciales de portales, CAPTCHA/2FA, almacenamiento de contraseñas de terceros y postulaciones masivas automáticas.
 
-**Orden seguido:** v1 cerrada (`1.3.0`) → Fase 1, importar vacante por URL (`1.4.0`) → Fase 2, buscar y convertir (`1.5.0`) → Fase 3, postulación asistida.
+**Orden seguido:** v1 cerrada (`1.3.0`) → Fase 1, importar vacante por URL (`1.4.0`) → Fase 2, buscar y convertir (`1.5.0`) → Fase 3, postulación asistida (`1.6.0`).
 
 ---
 
@@ -994,7 +1037,7 @@ La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará d
 - Los logs de `pino` redactan `authorization`, `cookie` y `set-cookie`, y no registran cuerpos de petición.
 - La documentación (`/docs`, `/openapi.json`) es pública. La CSP se relaja solo en `/docs` para permitir los estilos y el script de arranque de Swagger UI; el resto de la API conserva la política estricta.
 - La importación por URL valida el esquema http/https sin credenciales, exige que el host resuelva solo a direcciones públicas (bloquea privadas, loopback, link-local —incluidos los metadatos `169.254.169.254`— y sufijos `.local`/`.internal`), revalida cada redirect, y aplica timeout de 8 segundos, tope de 512 KB y filtro `text/html` para reducir riesgos de SSRF. Queda una ventana mínima de DNS-rebinding entre la comprobación y la descarga, aceptada para este alcance.
-- La postulación asistida no almacenará credenciales de portales ni enviará solicitudes automáticamente.
+- La postulación asistida no almacena credenciales de portales ni envía solicitudes automáticamente; los borradores se generan con plantillas deterministas en el servidor (sin IA en esta versión) y la persona los revisa y envía por su cuenta.
 
 Si un secreto se filtra:
 
