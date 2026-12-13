@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/ChaggyEKTPK/postula/actions/workflows/ci.yml/badge.svg)](https://github.com/ChaggyEKTPK/postula/actions/workflows/ci.yml)
 
-API REST para registrar y dar seguimiento a postulaciones de empleo: empresas, puestos, estados, contactos, entrevistas y estadísticas. Como expansión posterior a la v1, el proyecto contempla importar vacantes por URL, buscar vacantes en fuentes permitidas y preparar postulaciones asistidas con revisión humana.
+API REST para registrar y dar seguimiento a postulaciones de empleo: empresas, puestos, estados, contactos, entrevistas y estadísticas. Como expansión posterior a la v1, incluye importar vacantes por URL, buscarlas con filtros y convertirlas en postulaciones, además de preparar documentos (CV y cartas con plantillas) y checklist por postulación, siempre con revisión humana.
 
 El objetivo es contar con una herramienta personal para organizar la búsqueda de trabajo y, al mismo tiempo, servir como proyecto de portafolio backend construido con TypeScript, Express y PostgreSQL.
 
-> **Última actualización:** 11 de diciembre de 2026.
+> **Última actualización:** 13 de diciembre de 2026.
 > **Versión del contrato:** 1.6.0 (consultable en `/openapi.json`).
 
 ---
@@ -94,7 +94,7 @@ Decidido, no olvidado:
 - **Reglas de transición de estado**: hoy cualquier estado puede pasar a cualquier otro.
 - **Idempotencia** en `POST /applications`; la UI debe deshabilitar el botón al enviar.
 
-Se revisarán al planear la v1.1 o la demo pública del sitio.
+La v1.1 y la demo pública ya existen (la API va en la 1.6.0); estos puntos se revisarán cuando se planifique una fase posterior, como la generación de borradores con IA o la verificación de email con un proveedor de correo.
 
 ---
 
@@ -123,7 +123,8 @@ Cliente HTTP (curl, navegador, frontend)
         │                                  │
   src/modules/*                    src/middleware/
   (auth, applications, contacts,   auth, validate, error,
-   interviews, job-postings, stats) rate-limit)
+   interviews, job-postings,       rate-limit)
+   documents, checklist, stats)
   esquemas + servicio + rutas HTTP
         │
         └──────────┐
@@ -903,7 +904,7 @@ Render inyecta `PORT` automáticamente. La aplicación escucha en `0.0.0.0` para
 
 `CORS_ORIGINS` está configurado con el origen público definitivo, `https://chaggy-dev.pages.dev`: la demo vive en `/proyectos/postula/demo/` de ese sitio y no se usará dominio propio. Las peticiones sin `Origin` (curl, health checks) se permiten igual; `http://localhost:4321` solo aplica en desarrollo.
 
-El deploy publica en `/openapi.json` la versión de `package.json` (hoy `1.6.0`, pendiente de desplegar al hacer push). El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me`, la `1.2.0` paginación de subrecursos y eventos, rate limit de escrituras, limpieza demo y la cuenta demo de entrevistas con topes, la `1.3.0` el contador público `/public/counter`, la `1.4.0` la importación de vacantes por URL (post-v1, Fase 1) la `1.5.0` su búsqueda con filtros y conversión a postulación (Fase 2) y la `1.6.0` la postulación asistida (documentos y checklist, Fase 3). Cada push a `main` redespliega automáticamente en Render, y las migraciones `004`, `005` y `006` deben aplicarse en Neon con la conexión directa antes de usar las rutas nuevas.
+El deploy publica en `/openapi.json` la versión de `package.json` (hoy `1.6.0`, ya desplegada en Render). El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me`, la `1.2.0` paginación de subrecursos y eventos, rate limit de escrituras, limpieza demo y la cuenta demo de entrevistas con topes, la `1.3.0` el contador público `/public/counter`, la `1.4.0` la importación de vacantes por URL (post-v1, Fase 1), la `1.5.0` su búsqueda con filtros y conversión a postulación (Fase 2) y la `1.6.0` la postulación asistida (documentos y checklist, Fase 3). Cada push a `main` redespliega automáticamente en Render, y las migraciones `004`, `005` y `006` ya están aplicadas en Neon (verificado el 13 de diciembre de 2026); en despliegues futuros deben aplicarse con la conexión directa antes de estrenar rutas nuevas.
 
 ### Neon
 
@@ -957,8 +958,17 @@ DATABASE_URL="postgresql://...@ep-xxx.../neondb?sslmode=require" \
 | `POST` | `/applications/:id/interviews` | Agendar una entrevista. |
 | `PATCH` | `/applications/:id/interviews/:interviewId` | Actualizar una entrevista. |
 | `DELETE` | `/applications/:id/interviews/:interviewId` | Eliminar una entrevista. |
+| `GET` | `/applications/:id/documents` | Listar documentos de la postulación (paginado). |
+| `POST` | `/applications/:id/documents` | Crear un documento con plantilla generada. |
+| `PATCH` | `/applications/:id/documents/:documentId` | Editar título y contenido (no el tipo). |
+| `DELETE` | `/applications/:id/documents/:documentId` | Eliminar un documento. |
+| `GET` | `/applications/:id/checklist` | Checklist completo, ordenado por `orden`. |
+| `POST` | `/applications/:id/checklist` | Agregar un paso. |
+| `PATCH` | `/applications/:id/checklist/:itemId` | Editar texto, marca y orden. |
+| `DELETE` | `/applications/:id/checklist/:itemId` | Eliminar un paso. |
 | `GET` | `/stats` | Estadísticas privadas del usuario. |
 | `GET` | `/public/stats` | Agregados públicos sin datos personales. |
+| `GET` | `/public/counter` | Contador público de postulaciones. |
 | `GET` | `/docs` | Documentación interactiva con Swagger UI. |
 | `GET` | `/openapi.json` | Contrato OpenAPI 3.1 en JSON. |
 
