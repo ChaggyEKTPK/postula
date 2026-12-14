@@ -21,7 +21,10 @@ import { withTransaction } from './transaction.js';
  * El dataset es pequeño y con fechas relativas a hoy, para que las
  * estadísticas e historial se vean coherentes cualquier día que se genere.
  * La inserción de postulaciones con historial reutiliza la del seed
- * (`insertApplication`) para no mantener dos implementaciones.
+ * (`insertApplication`) para no mantener dos implementaciones. Además trae
+ * vacantes importadas (una borrador y otra ya convertida), documentos de
+ * ejemplo y un checklist, para que la demo del portafolio pueda mostrar la
+ * superficie completa de la API 1.6.0 sin pasos manuales previos.
  */
 
 /** Correo fijo de la cuenta demo de entrevista. */
@@ -52,6 +55,9 @@ export type DemoInterviewCreateResult = {
   applications: number;
   contacts: number;
   interviews: number;
+  jobPostings: number;
+  documents: number;
+  checklistItems: number;
 };
 
 export type DemoInterviewDeleteOptions = {
@@ -109,7 +115,73 @@ type DemoApplicationSeed = {
     modalidad: string;
     entrevistador: string;
   };
+  /** Documentos de ejemplo (CV/carta ya generados, listos para editar). */
+  documents?: Array<{
+    tipo: 'cv' | 'carta' | 'otro';
+    titulo: string;
+    contenido: string;
+  }>;
+  /** Pasos del checklist de ejemplo, en orden de listado. */
+  checklist?: Array<{ texto: string; completado: boolean }>;
+  /** Si es `true`, esta postulación nació de la vacante convertida del dataset. */
+  fromConvertedPosting?: boolean;
 };
+
+/** Vacante importada del dataset: una borrador y otra ya convertida. */
+type DemoJobPostingSeed = {
+  url: string;
+  title: string;
+  company: string;
+  location: string;
+  modality: string;
+  description: string;
+  salaryMin: number;
+  salaryMax: number;
+  currency: string;
+  employmentType: string;
+  /** Antigüedad del borrador; también marca la conversión si la hubo. */
+  daysAgo: number;
+  /** Días desde hoy en que se convirtió; `null` si sigue siendo borrador. */
+  convertedDaysAgo: number | null;
+};
+
+/**
+ * Vacantes de ejemplo para la demo: la de Globex espeja su postulación
+ * (misma URL) y figura convertida; la de Umbrella queda como borrador
+ * recién importado, a la espera de convertirse desde la UI.
+ */
+const DEMO_JOB_POSTINGS: DemoJobPostingSeed[] = [
+  {
+    url: 'https://umbrella.example/jobs/backend-senior',
+    title: 'Backend Senior (Node.js)',
+    company: 'Umbrella',
+    location: 'CDMX',
+    modality: 'remoto',
+    description:
+      'Buscamos backend senior con Node.js, PostgreSQL y experiencia en APIs REST. Se ofrece trabajo remoto.',
+    salaryMin: 50000,
+    salaryMax: 65000,
+    currency: 'MXN',
+    employmentType: 'FULL_TIME',
+    daysAgo: 1,
+    convertedDaysAgo: null,
+  },
+  {
+    url: 'https://globex.example/jobs/node',
+    title: 'Node.js Developer',
+    company: 'Globex',
+    location: 'Guadalajara',
+    modality: 'hibrido',
+    description:
+      'Desarrollo de servicios Node.js con TypeScript y PostgreSQL en equipo híbrido.',
+    salaryMin: 40000,
+    salaryMax: 55000,
+    currency: 'MXN',
+    employmentType: 'FULL_TIME',
+    daysAgo: 12,
+    convertedDaysAgo: 12,
+  },
+];
 
 /** Dataset mínimo pero coherente para mostrar en una entrevista (3/1/1). */
 const DEMO_APPLICATIONS: DemoApplicationSeed[] = [
@@ -128,6 +200,41 @@ const DEMO_APPLICATIONS: DemoApplicationSeed[] = [
     events: [
       { estado: 'guardada', nota: 'Vacante guardada para revisar con calma.', daysAgo: 2 },
       { estado: 'aplicado', nota: 'CV y carta enviados.', daysAgo: 1 },
+    ],
+    documents: [
+      {
+        tipo: 'cv',
+        titulo: 'CV — Backend Developer',
+        contenido: [
+          'Backend Developer',
+          'Acme',
+          '',
+          'Ubicación: CDMX · Modalidad: remoto',
+          'Salario: 35000 – 45000 MXN',
+          '',
+          'Experiencia',
+          '[Completa: empresas anteriores, logros medibles y herramientas usadas]',
+          '',
+          'Habilidades',
+          '[Completa: lenguajes, frameworks y herramientas principales]',
+          '',
+        ].join('\n'),
+      },
+      {
+        tipo: 'carta',
+        titulo: 'Carta — Acme',
+        contenido: [
+          'Estimado equipo de Acme:',
+          '',
+          'Me permito postularme al puesto de Backend Developer (CDMX), en modalidad remoto.',
+          '',
+          '[Agrega aquí tu experiencia relevante para este puesto.]',
+          '',
+          'Atentamente,',
+          'Demo Entrevista',
+          '',
+        ].join('\n'),
+      },
     ],
   },
   {
@@ -158,6 +265,12 @@ const DEMO_APPLICATIONS: DemoApplicationSeed[] = [
       modalidad: 'videollamada',
       entrevistador: 'Equipo backend',
     },
+    fromConvertedPosting: true,
+    checklist: [
+      { texto: 'Enviar CV y carta', completado: true },
+      { texto: 'Preparar entrevista técnica', completado: false },
+      { texto: 'Enviar correo de agradecimiento', completado: false },
+    ],
   },
   {
     empresa: 'Initech',
@@ -209,6 +322,47 @@ function toApplicationSeed(seed: DemoApplicationSeed): ApplicationSeed {
   };
 }
 
+/** Inserta una vacante importada del dataset y devuelve su id. */
+async function insertDemoJobPosting(
+  client: PoolClient,
+  userId: string,
+  seed: DemoJobPostingSeed,
+): Promise<string> {
+  const result = await client.query<{ id: string }>(
+    `INSERT INTO job_postings (
+       user_id, url, final_url, title, company, location, modality,
+       employment_type, description, salary_min, salary_max, currency,
+       posted_at, origin, converted_at, created_at
+     )
+     VALUES (
+       $1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+       now() - make_interval(days => $12::int),
+       'json-ld',
+       CASE WHEN $13::int IS NULL THEN NULL
+            ELSE now() - make_interval(days => $13::int) END,
+       now() - make_interval(days => $12::int)
+     )
+     RETURNING id`,
+    [
+      userId,
+      seed.url,
+      seed.title,
+      seed.company,
+      seed.location,
+      seed.modality,
+      seed.employmentType,
+      seed.description,
+      seed.salaryMin,
+      seed.salaryMax,
+      seed.currency,
+      seed.daysAgo,
+      seed.convertedDaysAgo,
+    ],
+  );
+
+  return result.rows[0]!.id;
+}
+
 /** Inserta el contacto y la entrevista opcionales de una postulación demo ya creada. */
 async function insertDemoExtras(
   client: PoolClient,
@@ -237,6 +391,26 @@ async function insertDemoExtras(
         seed.interview.entrevistador,
       ],
     );
+  }
+
+  // Documentos y checklist de ejemplo (postulación asistida, Fase 3).
+  for (const document of seed.documents ?? []) {
+    await client.query(
+      `INSERT INTO application_documents (application_id, tipo, titulo, contenido)
+       VALUES ($1, $2, $3, $4)`,
+      [applicationId, document.tipo, document.titulo, document.contenido],
+    );
+  }
+
+  let orden = 0;
+
+  for (const item of seed.checklist ?? []) {
+    await client.query(
+      `INSERT INTO application_checklist_items (application_id, texto, completado, orden)
+       VALUES ($1, $2, $3, $4)`,
+      [applicationId, item.texto, item.completado, orden],
+    );
+    orden += 1;
   }
 }
 
@@ -267,6 +441,15 @@ export async function createDemoInterviewAccount(
     applications: DEMO_APPLICATIONS.length,
     contacts: DEMO_APPLICATIONS.filter((seed) => seed.contact).length,
     interviews: DEMO_APPLICATIONS.filter((seed) => seed.interview).length,
+    jobPostings: DEMO_JOB_POSTINGS.length,
+    documents: DEMO_APPLICATIONS.reduce(
+      (total, seed) => total + (seed.documents?.length ?? 0),
+      0,
+    ),
+    checklistItems: DEMO_APPLICATIONS.reduce(
+      (total, seed) => total + (seed.checklist?.length ?? 0),
+      0,
+    ),
   };
 
   if (options.dryRun) {
@@ -308,11 +491,23 @@ export async function createDemoInterviewAccount(
 
     const userId = inserted.rows[0]!.id;
 
+    // Primero las vacantes: la convertida debe existir para enlazarla a su
+    // postulación (Globex) por `job_posting_id`.
+    const postingIds = new Map<string, string>();
+
+    for (const posting of DEMO_JOB_POSTINGS) {
+      const id = await insertDemoJobPosting(client, userId, posting);
+      postingIds.set(posting.url, id);
+    }
+
     for (const seed of DEMO_APPLICATIONS) {
       const applicationId = await insertApplication(
         client,
         userId,
         toApplicationSeed(seed),
+        seed.fromConvertedPosting
+          ? (postingIds.get('https://globex.example/jobs/node') ?? null)
+          : null,
       );
 
       await insertDemoExtras(client, applicationId, seed);

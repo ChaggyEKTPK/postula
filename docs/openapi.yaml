@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Postula API
-  version: 1.6.0
+  version: 1.6.1
   description: |
     API REST para registrar y dar seguimiento a postulaciones de empleo:
     empresas, puestos, estados, contactos, entrevistas y estadísticas.
@@ -1135,8 +1135,10 @@ paths:
       tags: [Estadísticas]
       summary: Agregados públicos
       description: |
-        Solo devuelve conteos globales, sin nombres, correos, IDs ni empresas
-        concretas. La respuesta se puede cachear 60 segundos.
+        Solo devuelve conteos agregados, sin nombres, correos, IDs ni empresas
+        concretas. Si el servidor tiene `COUNTER_USER_EMAIL`, los conteos son
+        solo de esa cuenta (igual que `/public/counter`); si no, son globales.
+        La respuesta se puede cachear 60 segundos.
 
         Limitado a 60 peticiones por IP cada minuto.
       operationId: getPublicStats

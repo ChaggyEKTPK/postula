@@ -7,7 +7,7 @@ API REST para registrar y dar seguimiento a postulaciones de empleo: empresas, p
 El objetivo es contar con una herramienta personal para organizar la búsqueda de trabajo y, al mismo tiempo, servir como proyecto de portafolio backend construido con TypeScript, Express y PostgreSQL.
 
 > **Última actualización:** 13 de diciembre de 2026.
-> **Versión del contrato:** 1.6.0 (consultable en `/openapi.json`).
+> **Versión del contrato:** 1.6.1 (consultable en `/openapi.json`).
 
 ---
 
@@ -75,7 +75,7 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **CORS con allowlist** configurable por `CORS_ORIGINS`, preflight con caché y `X-Request-Id` expuesto al frontend.
 - **Logs JSON con `pino`**, id de correlación por petición, redacción de credenciales, URL sin query string y errores sin campos internos de PostgreSQL.
 - **Rate limit** de `/auth` (20 intentos por IP cada 15 minutos), `/public/stats` (60 peticiones por IP cada minuto) y escrituras autenticadas (200 por usuario cada 15 minutos; 50 en cuentas demo).
-- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, vacantes importadas, documentos, checklist, documentación, seed, limpieza demo, cuenta demo de entrevistas, CORS, logging y rate limit con Vitest y Supertest (209 tests).
+- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, vacantes importadas, documentos, checklist, documentación, seed, limpieza demo, cuenta demo de entrevistas, CORS, logging y rate limit con Vitest y Supertest (211 tests).
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
 ### Todavía no implementado
@@ -501,7 +501,7 @@ DATABASE_URL='tu cadena pooled de Neon' \
   npm run db:demo-interview:delete
 ```
 
-- Crea o recrea `entrevista@demo.postula.local` con una contraseña aleatoria que se muestra **una sola vez** y un dataset pequeño (3 postulaciones con historial, 1 contacto y 1 entrevista). Al recrearla, la contraseña y los tokens anteriores dejan de servir. Acepta `-- --dry-run`.
+- Crea o recrea `entrevista@demo.postula.local` con una contraseña aleatoria que se muestra **una sola vez** y un dataset pequeño (3 postulaciones con historial, 1 contacto, 1 entrevista, 2 vacantes importadas —una ya convertida—, 2 documentos y 3 pasos de checklist). Al recrearla, la contraseña y los tokens anteriores dejan de servir. Acepta `-- --dry-run`.
 - Solo corre en producción: exige `NODE_ENV=production`, `ALLOW_DEMO_ACCOUNT_SEED=1` en tu terminal (nunca como variable del servicio en Render) y una `DATABASE_URL` no local. En local se niega sin escribir nada.
 - Es interactiva pero limitada: el entrevistador puede usarla con normalidad dentro de los topes de las cuentas demo (50 escrituras cada 15 minutos, máximo 20 postulaciones y 10 contactos/entrevistas por postulación) y no puede borrar la cuenta por API (`403`); el borrado posterior lo hace el dueño con el comando de arriba.
 - Si olvidas borrarla tras la entrevista, la limpieza diaria la elimina a los 7 días como cualquier cuenta `@demo.postula.local`.
@@ -772,7 +772,7 @@ El checklist guarda pasos cortos y marcables (`completado`), ordenados por `orde
 | Método | Ruta | Auth | Respuesta |
 |---|---|---|---|
 | `GET` | `/stats` | Sí | Resumen del usuario autenticado. |
-| `GET` | `/public/stats` | No | Agregados globales sin datos personales. |
+| `GET` | `/public/stats` | No | Agregados públicos sin datos personales (globales o solo de `COUNTER_USER_EMAIL`). |
 | `GET` | `/public/counter` | No | Contador público de postulaciones (global o solo de `COUNTER_USER_EMAIL`). |
 
 ```bash
@@ -791,7 +791,7 @@ curl http://localhost:3000/public/stats
 - Serie de los últimos 6 meses con postulaciones y aplicadas.
 - Tiempo medio en días hasta aplicar.
 
-`/public/stats` solo expone `postulaciones`, `entrevistas`, `ofertas`, `empresas` y `actualizado_en`; nunca nombres, correos, IDs ni empresas concretas. Responde con `Cache-Control: public, max-age=60`.
+`/public/stats` solo expone `postulaciones`, `entrevistas`, `ofertas`, `empresas` y `actualizado_en`; nunca nombres, correos, IDs ni empresas concretas. Si `COUNTER_USER_EMAIL` está configurado, cuenta solo esa cuenta (igual que `/public/counter`, para no sumar cuentas demo ajenas); si no, son los totales globales. Responde con `Cache-Control: public, max-age=60`.
 
 `/public/counter` solo expone `{ postulaciones }`: el total de todas las cuentas o, si `COUNTER_USER_EMAIL` está configurado, solo el de esa cuenta. Nunca expone el correo usado para filtrar. Responde con la misma caché pública de 60 segundos.
 
@@ -935,7 +935,7 @@ Render inyecta `PORT` automáticamente. La aplicación escucha en `0.0.0.0` para
 
 `CORS_ORIGINS` está configurado con el origen público definitivo, `https://chaggy-dev.pages.dev`: la demo vive en `/proyectos/postula/demo/` de ese sitio y no se usará dominio propio. Las peticiones sin `Origin` (curl, health checks) se permiten igual; `http://localhost:4321` solo aplica en desarrollo.
 
-El deploy publica en `/openapi.json` la versión de `package.json` (hoy `1.6.0`, ya desplegada en Render). El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me`, la `1.2.0` paginación de subrecursos y eventos, rate limit de escrituras, limpieza demo y la cuenta demo de entrevistas con topes, la `1.3.0` el contador público `/public/counter`, la `1.4.0` la importación de vacantes por URL (post-v1, Fase 1), la `1.5.0` su búsqueda con filtros y conversión a postulación (Fase 2) y la `1.6.0` la postulación asistida (documentos y checklist, Fase 3). Cada push a `main` redespliega automáticamente en Render, y las migraciones `004`, `005` y `006` ya están aplicadas en Neon (verificado el 13 de diciembre de 2026); en despliegues futuros deben aplicarse con la conexión directa antes de estrenar rutas nuevas.
+El deploy publica en `/openapi.json` la versión de `package.json` (hoy `1.6.1`, ya desplegada en Render). El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me`, la `1.2.0` paginación de subrecursos y eventos, rate limit de escrituras, limpieza demo y la cuenta demo de entrevistas con topes, la `1.3.0` el contador público `/public/counter`, la `1.4.0` la importación de vacantes por URL (post-v1, Fase 1), la `1.5.0` su búsqueda con filtros y conversión a postulación (Fase 2) la `1.6.0` la postulación asistida (documentos y checklist, Fase 3) y la `1.6.1` el acotamiento de `/public/stats` a `COUNTER_USER_EMAIL` con la cuenta demo enriquecida. Cada push a `main` redespliega automáticamente en Render, y las migraciones `004`, `005` y `006` ya están aplicadas en Neon (verificado el 13 de diciembre de 2026); en despliegues futuros deben aplicarse con la conexión directa antes de estrenar rutas nuevas.
 
 ### Neon
 

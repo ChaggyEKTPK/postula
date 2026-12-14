@@ -396,6 +396,10 @@ export async function insertApplication(
   client: PoolClient,
   userId: string,
   seed: ApplicationSeed,
+  // Vínculo opcional con una vacante importada (post-v1): el seed normal
+  // crea postulaciones a mano (null); la cuenta demo de entrevista marca
+  // una como convertida desde su borrador.
+  jobPostingId: string | null = null,
 ): Promise<string> {
   const lastEvent = seed.events.at(-1);
   const firstApplied = seed.events.find((event) => event.estado === 'aplicado');
@@ -415,12 +419,13 @@ export async function insertApplication(
     `INSERT INTO applications (
        user_id, empresa, puesto, url, modalidad, ubicacion,
        salario_min, salario_max, moneda, estado, fuente, notas,
-       aplicado_en, created_at, updated_at
+       aplicado_en, job_posting_id, created_at, updated_at
      )
      VALUES (
        $1, $2, $3, $4, $5, $6,
        $7, $8, $9, $10, $11, $12,
        CASE WHEN $13::int IS NULL THEN NULL ELSE CURRENT_DATE - $13::int END,
+       $16,
        now() - make_interval(days => $14::int),
        now() - make_interval(days => $15::int)
      )
@@ -441,6 +446,7 @@ export async function insertApplication(
       appliedDaysAgo,
       seed.daysAgo,
       updatedDaysAgo,
+      jobPostingId,
     ],
   );
 

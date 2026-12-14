@@ -251,19 +251,54 @@ export async function getStats(userId: string): Promise<Stats> {
 }
 
 /**
- * Agregados globales sin datos personales, para el sitio público.
+ * Agregados públicos sin datos personales, para el sitio público.
  *
  * Solo devuelve conteos (postulaciones, entrevistas, ofertas y empresas
  * distintas) y la marca de tiempo de la consulta; nunca nombres, correos
  * ni textos de usuario.
+ *
+ * Si el servidor tiene `COUNTER_USER_EMAIL`, los agregados cuentan solo las
+ * postulaciones de esa cuenta, igual que `getPublicCounter`: así las cifras
+ * públicas del portafolio no suman cuentas demo ni registros ajenos. Sin la
+ * variable fijada, son los totales globales históricos.
  */
-export async function getPublicStats(): Promise<PublicStats> {
+export async function getPublicStats(
+  // Por defecto se usa la cuenta fijada en el servidor (COUNTER_USER_EMAIL);
+  // el parámetro existe para poder probar el filtro sin recargar el proceso.
+  userEmail: string | null = env.COUNTER_USER_EMAIL ?? null,
+): Promise<PublicStats> {
+  // Una sola consulta para ambos modos: con `$1` nulo el filtro siempre
+  // cumple (total global); con correo, el CTE `target` resuelve la cuenta y
+  // cada subconsulta se acota a ella. Si el correo no tiene cuenta, el CTE
+  // viene vacío y todos los conteos dan 0.
   const result = await pool.query<Omit<PublicStats, 'actualizado_en'>>(
-    `SELECT
-       (SELECT COUNT(*)::int FROM applications) AS postulaciones,
-       (SELECT COUNT(*)::int FROM interviews) AS entrevistas,
-       (SELECT COUNT(*)::int FROM applications WHERE estado = 'oferta') AS ofertas,
-       (SELECT COUNT(DISTINCT empresa)::int FROM applications) AS empresas`,
+    `WITH target AS (
+       SELECT id FROM users WHERE lower(email) = $1
+     )
+     SELECT
+       (
+         SELECT COUNT(*)::int FROM applications a
+         WHERE $1::text IS NULL
+            OR a.user_id IN (SELECT id FROM target)
+       ) AS postulaciones,
+       (
+         SELECT COUNT(*)::int
+         FROM interviews i
+         JOIN applications a ON a.id = i.application_id
+         WHERE $1::text IS NULL
+            OR a.user_id IN (SELECT id FROM target)
+       ) AS entrevistas,
+       (
+         SELECT COUNT(*)::int FROM applications a
+         WHERE estado = 'oferta'
+           AND ($1::text IS NULL OR a.user_id IN (SELECT id FROM target))
+       ) AS ofertas,
+       (
+         SELECT COUNT(DISTINCT empresa)::int FROM applications a
+         WHERE $1::text IS NULL
+            OR a.user_id IN (SELECT id FROM target)
+       ) AS empresas`,
+    [userEmail?.toLowerCase() ?? null],
   );
 
   return { ...result.rows[0]!, actualizado_en: new Date().toISOString() };

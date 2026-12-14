@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { app } from '../../src/app.js';
 import { pool } from '../../src/db/pool.js';
 import { auth, crearPostulacion, crearUsuario } from '../helpers.js';
+import { getPublicStats } from '../../src/modules/stats/service.js';
 
 /**
  * Tests de integración de estadísticas.
@@ -263,5 +264,52 @@ describe('GET /public/stats', () => {
     expect(response.headers['cache-control']).toContain('max-age=60');
     expect(response.body).not.toHaveProperty('email');
     expect(response.body).not.toHaveProperty('usuarios');
+  });
+
+  it('acotado a una cuenta (COUNTER_USER_EMAIL) solo suma las suyas', async () => {
+    const user = await pool.query<{ id: string }>(
+      'SELECT id FROM users WHERE email = $1',
+      [emailA],
+    );
+    const userId = user.rows[0]!.id;
+
+    const esperadas = await pool.query<{
+      postulaciones: number;
+      entrevistas: number;
+      ofertas: number;
+      empresas: number;
+    }>(
+      `SELECT
+         (SELECT COUNT(*)::int FROM applications WHERE user_id = $1) AS postulaciones,
+         (SELECT COUNT(*)::int FROM interviews i
+          JOIN applications a ON a.id = i.application_id
+          WHERE a.user_id = $1) AS entrevistas,
+         (SELECT COUNT(*)::int FROM applications
+          WHERE user_id = $1 AND estado = 'oferta') AS ofertas,
+         (SELECT COUNT(DISTINCT empresa)::int FROM applications
+          WHERE user_id = $1) AS empresas`,
+      [userId],
+    );
+
+    const scoped = await getPublicStats(emailA);
+    const expected = esperadas.rows[0]!;
+
+    expect(scoped.postulaciones).toBe(expected.postulaciones);
+    expect(scoped.entrevistas).toBe(expected.entrevistas);
+    expect(scoped.ofertas).toBe(expected.ofertas);
+    expect(scoped.empresas).toBe(expected.empresas);
+
+    const global = await getPublicStats(null);
+
+    expect(global.postulaciones).toBeGreaterThanOrEqual(scoped.postulaciones);
+  });
+
+  it('acotado a un correo sin cuenta devuelve ceros', async () => {
+    const scoped = await getPublicStats('nadie-sin-cuenta@example.com');
+
+    expect(scoped.postulaciones).toBe(0);
+    expect(scoped.entrevistas).toBe(0);
+    expect(scoped.ofertas).toBe(0);
+    expect(scoped.empresas).toBe(0);
   });
 });

@@ -51,8 +51,9 @@ async function main(): Promise<void> {
   if (result.dryRun) {
     console.log(
       `Dry-run: se ${result.existed ? 'recrearía' : 'crearía'} la cuenta ${result.email} ` +
-        `con ${result.applications} postulaciones, ${result.contacts} contacto(s) y ` +
-        `${result.interviews} entrevista(s). No se escribió nada.`,
+        `con ${result.applications} postulaciones, ${result.contacts} contacto(s), ` +
+        `${result.interviews} entrevista(s), ${result.jobPostings} vacante(s) importada(s), ` +
+        `${result.documents} documento(s) y ${result.checklistItems} paso(s) de checklist. No se escribió nada.`,
     );
     return;
   }
@@ -61,7 +62,8 @@ async function main(): Promise<void> {
     `Cuenta demo de entrevista ${result.existed ? 'recreada' : 'creada'}: ${result.email}`,
   );
   console.log(
-    `Dataset: ${result.applications} postulaciones, ${result.contacts} contacto(s), ${result.interviews} entrevista(s).`,
+    `Dataset: ${result.applications} postulaciones, ${result.contacts} contacto(s), ${result.interviews} entrevista(s), ` +
+      `${result.jobPostings} vacante(s) importada(s), ${result.documents} documento(s), ${result.checklistItems} paso(s) de checklist.`,
   );
 
   if (result.generatedPassword) {

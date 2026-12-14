@@ -22,6 +22,9 @@ async function conteos(correo: string) {
     apps: number;
     contacts: number;
     interviews: number;
+    jobPostings: number;
+    documents: number;
+    checklistItems: number;
   }>(
     `SELECT
        (SELECT COUNT(*)::int FROM applications a
@@ -31,7 +34,15 @@ async function conteos(correo: string) {
           JOIN users u ON u.id = a.user_id WHERE lower(u.email) = lower($1)) AS contacts,
        (SELECT COUNT(*)::int FROM interviews i
           JOIN applications a ON a.id = i.application_id
-          JOIN users u ON u.id = a.user_id WHERE lower(u.email) = lower($1)) AS interviews`,
+          JOIN users u ON u.id = a.user_id WHERE lower(u.email) = lower($1)) AS interviews,
+       (SELECT COUNT(*)::int FROM job_postings j
+          JOIN users u ON u.id = j.user_id WHERE lower(u.email) = lower($1)) AS "jobPostings",
+       (SELECT COUNT(*)::int FROM application_documents d
+          JOIN applications a ON a.id = d.application_id
+          JOIN users u ON u.id = a.user_id WHERE lower(u.email) = lower($1)) AS documents,
+       (SELECT COUNT(*)::int FROM application_checklist_items c
+          JOIN applications a ON a.id = c.application_id
+          JOIN users u ON u.id = a.user_id WHERE lower(u.email) = lower($1)) AS "checklistItems"`,
     [correo],
   );
 
@@ -64,14 +75,41 @@ describe('createDemoInterviewAccount', () => {
     expect(await existe(email)).toBe(false);
   });
 
-  it('crea la cuenta con el dataset mínimo (3/1/1)', async () => {
+  it('crea la cuenta con el dataset mínimo (3/1/1 + vacantes, documentos y checklist)', async () => {
     const result = await createDemoInterviewAccount({ email, password });
 
     expect(result.existed).toBe(false);
     expect(result.userId).toEqual(expect.any(String));
     expect(result.generatedPassword).toBeNull();
     expect(result.applications).toBe(3);
-    expect(await conteos(email)).toEqual({ apps: 3, contacts: 1, interviews: 1 });
+    expect(result.jobPostings).toBe(2);
+    expect(result.documents).toBe(2);
+    expect(result.checklistItems).toBe(3);
+    expect(await conteos(email)).toEqual({
+      apps: 3,
+      contacts: 1,
+      interviews: 1,
+      jobPostings: 2,
+      documents: 2,
+      checklistItems: 3,
+    });
+
+    // Una vacante queda como borrador y la otra convertida, enlazada a Globex.
+    const vinculacion = await pool.query<{
+      convertidas: number;
+      borradores: number;
+      enlazadas: number;
+    }>(
+      `SELECT
+         (SELECT COUNT(*)::int FROM job_postings WHERE converted_at IS NOT NULL) AS convertidas,
+         (SELECT COUNT(*)::int FROM job_postings WHERE converted_at IS NULL) AS borradores,
+         (SELECT COUNT(*)::int FROM applications WHERE job_posting_id IS NOT NULL) AS enlazadas`,
+    );
+    const vinculos = vinculacion.rows[0]!;
+
+    expect(vinculos.convertidas).toBe(1);
+    expect(vinculos.borradores).toBe(1);
+    expect(vinculos.enlazadas).toBe(1);
   });
 
   it('al recrear reemplaza la cuenta y rota el id', async () => {
@@ -84,7 +122,14 @@ describe('createDemoInterviewAccount', () => {
 
     expect(result.existed).toBe(true);
     expect(result.userId).not.toBe(primera.rows[0]!.id);
-    expect(await conteos(email)).toEqual({ apps: 3, contacts: 1, interviews: 1 });
+    expect(await conteos(email)).toEqual({
+      apps: 3,
+      contacts: 1,
+      interviews: 1,
+      jobPostings: 2,
+      documents: 2,
+      checklistItems: 3,
+    });
   });
 
   it('rechaza correos fuera del dominio demo', async () => {
@@ -109,6 +154,13 @@ describe('deleteDemoInterviewAccount', () => {
 
     expect(result.deleted).toBe(true);
     expect(await existe(email)).toBe(false);
-    expect(await conteos(email)).toEqual({ apps: 0, contacts: 0, interviews: 0 });
+    expect(await conteos(email)).toEqual({
+      apps: 0,
+      contacts: 0,
+      interviews: 0,
+      jobPostings: 0,
+      documents: 0,
+      checklistItems: 0,
+    });
   });
 });
