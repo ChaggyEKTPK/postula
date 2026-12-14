@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Postula API
-  version: 1.6.1
+  version: 1.7.0
   description: |
     API REST para registrar y dar seguimiento a postulaciones de empleo:
     empresas, puestos, estados, contactos, entrevistas y estadísticas.
@@ -213,6 +213,103 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /me/password:
+    post:
+      tags: [Autenticación]
+      summary: Cambiar la contraseña actual
+      description: |
+        Exige la contraseña actual y la reemplaza por la nueva (hasheada con
+        bcrypt). Las cuentas demo no pueden cambiarla por API (403). Los JWT
+        ya emitidos siguen válidos hasta expirar: inicia sesión de nuevo con
+        la contraseña nueva si quieres un token fresco.
+      operationId: changePassword
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PasswordChange'
+      responses:
+        '204':
+          description: Contraseña actualizada. La respuesta no tiene cuerpo.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+      security:
+        - bearerAuth: []
+  /me/profile:
+    get:
+      tags: [Autenticación]
+      summary: Perfil profesional del usuario actual
+      description: |
+        Devuelve el perfil profesional que alimenta las plantillas de
+        documentos. Si aún no existe, `profile` es `null` (estado normal,
+        no un error).
+      operationId: getProfile
+      responses:
+        '200':
+          description: Perfil profesional o `null`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    put:
+      tags: [Autenticación]
+      summary: Crear o reemplazar el perfil profesional
+      description: |
+        Reemplazo completo (PUT): los campos omitidos o vacíos se guardan
+        como `null`. Debe venir al menos un campo.
+      operationId: putProfile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProfilePut'
+            example:
+              titulo: Backend Developer
+              resumen: APIs con Node.js y PostgreSQL.
+              experiencia: Tres años en servicios financieros.
+              habilidades: Node.js, TypeScript, PostgreSQL
+      responses:
+        '200':
+          description: Perfil guardado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /applications/export.csv:
+    get:
+      tags: [Postulaciones]
+      summary: Exportar postulaciones a CSV
+      description: |
+        Descarga todas las postulaciones del usuario autenticado como CSV
+        (RFC 4180), en orden cronológico ascendente y sin paginación.
+      operationId: exportApplicationsCsv
+      responses:
+        '200':
+          description: Archivo CSV con las postulaciones propias.
+          headers:
+            Content-Disposition:
+              description: Adjunto con nombre de archivo `postula-export.csv`.
+              schema:
+                type: string
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /applications:
     get:
       tags: [Postulaciones]
@@ -2413,3 +2510,105 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ChecklistItem'
+    Profile:
+      type: object
+      required:
+        - user_id
+        - titulo
+        - resumen
+        - experiencia
+        - habilidades
+        - formacion
+        - ubicacion
+        - telefono
+        - enlace_portafolio
+        - created_at
+        - updated_at
+      additionalProperties: false
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        titulo:
+          type: [string, 'null']
+          maxLength: 120
+        resumen:
+          type: [string, 'null']
+          maxLength: 2000
+        experiencia:
+          type: [string, 'null']
+          maxLength: 5000
+        habilidades:
+          type: [string, 'null']
+          maxLength: 2000
+        formacion:
+          type: [string, 'null']
+          maxLength: 2000
+        ubicacion:
+          type: [string, 'null']
+          maxLength: 200
+        telefono:
+          type: [string, 'null']
+          maxLength: 30
+        enlace_portafolio:
+          type: [string, 'null']
+          format: uri
+          maxLength: 2048
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ProfilePut:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        titulo:
+          type: [string, 'null']
+          maxLength: 120
+        resumen:
+          type: [string, 'null']
+          maxLength: 2000
+        experiencia:
+          type: [string, 'null']
+          maxLength: 5000
+        habilidades:
+          type: [string, 'null']
+          maxLength: 2000
+        formacion:
+          type: [string, 'null']
+          maxLength: 2000
+        ubicacion:
+          type: [string, 'null']
+          maxLength: 200
+        telefono:
+          type: [string, 'null']
+          maxLength: 30
+        enlace_portafolio:
+          type: [string, 'null']
+          format: uri
+          maxLength: 2048
+    ProfileResponse:
+      type: object
+      required: [profile]
+      additionalProperties: false
+      properties:
+        profile:
+          oneOf:
+            - $ref: '#/components/schemas/Profile'
+            - type: 'null'
+    PasswordChange:
+      type: object
+      required: [password_actual, password_nueva]
+      additionalProperties: false
+      properties:
+        password_actual:
+          type: string
+          format: password
+        password_nueva:
+          type: string
+          format: password
+          minLength: 8
+          description: Debe cumplir las mismas reglas que la contraseña de registro.

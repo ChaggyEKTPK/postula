@@ -1,9 +1,10 @@
 import { pool } from '../../db/pool.js';
-import { ConflictError, UnauthorizedError } from '../../lib/errors.js';
+import { isDemoEmail } from '../../lib/demo.js';
+import { ConflictError, ForbiddenError, UnauthorizedError } from '../../lib/errors.js';
 import { signToken } from '../../lib/jwt.js';
 import { hashPassword, verifyPassword } from '../../lib/password.js';
 import { isUniqueViolation } from '../../lib/pg-errors.js';
-import type { LoginInput, RegisterInput } from './schemas.js';
+import type { ChangePasswordInput, LoginInput, RegisterInput } from './schemas.js';
 
 /**
  * Capa de negocio de autenticación.
@@ -127,6 +128,55 @@ export async function deleteUser(id: string): Promise<void> {
   if (result.rowCount === 0) {
     throw new UnauthorizedError('Sesión inválida');
   }
+}
+
+/**
+ * Cambia la contraseña de la cuenta autenticada, previa verificación de la
+ * actual.
+ *
+ * Las cuentas demo no pueden cambiarla por API (403), igual que no pueden
+ * eliminarse: la contraseña de la cuenta compartida la rota el dueño al
+ * recrearla con `db:demo-interview`, y un visitante no debe dejársela
+ * cambiada a mitad de entrevista. La comprobación va en el servicio (no
+ * solo en la ruta) para que ningún llamador futuro se la salte.
+ *
+ * Los JWT ya emitidos siguen siendo válidos hasta expirar (7 días): no hay
+ * revocación de sesiones en esta API, así que el cliente debe volver a
+ * iniciar sesión con la contraseña nueva si quiere un token fresco.
+ */
+export async function changePassword(
+  id: string,
+  input: ChangePasswordInput,
+): Promise<void> {
+  const result = await pool.query<{ email: string; password_hash: string }>(
+    'SELECT email, password_hash FROM users WHERE id = $1',
+    [id],
+  );
+
+  const user = result.rows[0];
+
+  if (!user) {
+    throw new UnauthorizedError('Sesión inválida');
+  }
+
+  if (isDemoEmail(user.email)) {
+    throw new ForbiddenError(
+      'Las cuentas demo no pueden cambiar la contraseña por la API',
+    );
+  }
+
+  const matches = await verifyPassword(input.password_actual, user.password_hash);
+
+  if (!matches) {
+    throw new UnauthorizedError('Contraseña actual incorrecta');
+  }
+
+  const passwordHash = await hashPassword(input.password_nueva);
+
+  await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [
+    passwordHash,
+    id,
+  ]);
 }
 
 /**

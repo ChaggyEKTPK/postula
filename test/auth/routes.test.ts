@@ -105,6 +105,74 @@ describe('GET /me', () => {
   });
 });
 
+describe('POST /me/password', () => {
+  it('cambia la contraseña solo con la actual correcta, y no en cuentas demo', async () => {
+    const correo = `${PREFIJO}pwd-${Date.now()}@example.com`;
+
+    await request(app)
+      .post('/auth/register')
+      .send({ email: correo, password: 'Vieja123!', nombre: 'Test' });
+
+    const login = await request(app)
+      .post('/auth/login')
+      .send({ email: correo, password: 'Vieja123!' });
+    const tokenPropio = login.body.token as string;
+    const headers = { Authorization: `Bearer ${tokenPropio}` };
+
+    const incorrecta = await request(app)
+      .post('/me/password')
+      .set(headers)
+      .send({ password_actual: 'NoEsEsta123!', password_nueva: 'Nueva123!' });
+
+    expect(incorrecta.status).toBe(401);
+
+    const debil = await request(app)
+      .post('/me/password')
+      .set(headers)
+      .send({ password_actual: 'Vieja123!', password_nueva: 'corta' });
+
+    expect(debil.status).toBe(400);
+
+    const cambiada = await request(app)
+      .post('/me/password')
+      .set(headers)
+      .send({ password_actual: 'Vieja123!', password_nueva: 'Nueva123!' });
+
+    expect(cambiada.status).toBe(204);
+
+    const conVieja = await request(app)
+      .post('/auth/login')
+      .send({ email: correo, password: 'Vieja123!' });
+
+    expect(conVieja.status).toBe(401);
+
+    const conNueva = await request(app)
+      .post('/auth/login')
+      .send({ email: correo, password: 'Nueva123!' });
+
+    expect(conNueva.status).toBe(200);
+
+    // Las cuentas demo no cambian la contraseña por API (403), igual que
+    // no se eliminan: la rota el dueño al recrear la cuenta de entrevista.
+    const correoDemo = `${PREFIJO}pwd-demo-${Date.now()}@demo.postula.local`;
+
+    await request(app)
+      .post('/auth/register')
+      .send({ email: correoDemo, password: 'Demo1234!', nombre: 'Demo' });
+
+    const loginDemo = await request(app)
+      .post('/auth/login')
+      .send({ email: correoDemo, password: 'Demo1234!' });
+
+    const prohibido = await request(app)
+      .post('/me/password')
+      .set('Authorization', `Bearer ${loginDemo.body.token as string}`)
+      .send({ password_actual: 'Demo1234!', password_nueva: 'Nueva123!' });
+
+    expect(prohibido.status).toBe(403);
+  });
+});
+
 describe('DELETE /me', () => {
   it('responde 401 sin token', async () => {
     const response = await request(app).delete('/me');

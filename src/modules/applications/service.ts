@@ -500,6 +500,84 @@ export async function changeApplicationStatus(
   });
 }
 
+/**
+ * Escapa un valor para CSV (RFC 4180): si contiene comillas, comas o saltos
+ * de línea se entrecomilla y cada comilla interna se duplica. Sin esto, una
+ * nota con una coma rompería la fila entera en la planilla.
+ */
+function csvEscape(value: string | number | Date | null): string {
+  const text =
+    value instanceof Date
+      ? value.toISOString()
+      : value === null
+        ? ''
+        : String(value);
+
+  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
+/**
+ * Exporta todas las postulaciones del usuario como CSV.
+ *
+ * Sin paginación a propósito: es la descarga completa de los datos propios
+ * (herramienta personal, volumen bajo) y partirla en páginas haría el
+ * archivo incómodo. Orden cronológico ascendente, el de lectura natural de
+ * una planilla. Solo datos del usuario autenticado.
+ */
+export async function exportApplicationsCsv(userId: string): Promise<string> {
+  const result = await pool.query<Application>(
+    `SELECT ${COLUMNS}
+     FROM applications
+     WHERE user_id = $1
+     ORDER BY date_trunc('milliseconds', created_at) ASC, id ASC`,
+    [userId],
+  );
+
+  const header = [
+    'id',
+    'empresa',
+    'puesto',
+    'url',
+    'modalidad',
+    'ubicacion',
+    'salario_min',
+    'salario_max',
+    'moneda',
+    'estado',
+    'fuente',
+    'notas',
+    'aplicado_en',
+    'job_posting_id',
+    'created_at',
+    'updated_at',
+  ];
+
+  const lines = result.rows.map((application) =>
+    [
+      application.id,
+      application.empresa,
+      application.puesto,
+      application.url,
+      application.modalidad,
+      application.ubicacion,
+      application.salario_min,
+      application.salario_max,
+      application.moneda,
+      application.estado,
+      application.fuente,
+      application.notas,
+      application.aplicado_en,
+      application.job_posting_id,
+      application.created_at,
+      application.updated_at,
+    ]
+      .map(csvEscape)
+      .join(','),
+  );
+
+  return [`${header.join(',')}`, ...lines].join('\r\n') + '\r\n';
+}
+
 /** Borra la postulación del usuario. El `ON DELETE CASCADE` limpia el resto. */
 export async function deleteApplication(
   userId: string,

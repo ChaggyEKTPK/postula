@@ -13,6 +13,7 @@ import { errorHandler } from './middleware/error.js';
 import { applicationsRouter } from './modules/applications/routes.js';
 import { authRouter, meRouter } from './modules/auth/routes.js';
 import { jobPostingsRouter } from './modules/job-postings/routes.js';
+import { profileRouter } from './modules/profile/routes.js';
 import {
   publicCounterRouter,
   publicStatsRouter,
@@ -253,6 +254,9 @@ app.use('/auth', authLimiter, authRouter);
 
 // `/me` vive fuera de `/auth` a propósito: es el recurso del usuario actual.
 app.use(meRouter);
+
+// Perfil profesional del usuario (alimenta las plantillas de documentos).
+app.use('/me/profile', profileRouter);
 
 // CRUD de postulaciones; el router aplica `requireAuth` a todas sus rutas.
 app.use('/applications', applicationsRouter);

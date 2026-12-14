@@ -5,12 +5,20 @@ import { isDemoEmail } from '../../lib/demo.js';
 import { limitDemoWrites, limitWrites } from '../../middleware/rate-limit.js';
 import { validateBody } from '../../middleware/validate.js';
 import {
+  changePasswordSchema,
   loginSchema,
   registerSchema,
+  type ChangePasswordInput,
   type LoginInput,
   type RegisterInput,
 } from './schemas.js';
-import { deleteUser, getUserById, loginUser, registerUser } from './service.js';
+import {
+  changePassword,
+  deleteUser,
+  getUserById,
+  loginUser,
+  registerUser,
+} from './service.js';
 
 /**
  * Rutas HTTP de autenticación.
@@ -49,6 +57,24 @@ meRouter.get('/me', requireAuth, async (req, res) => {
   const user = await getUserById(getAuthenticatedUserId(req));
   res.json({ user });
 });
+
+// POST /me/password -> 204. Cambia la contraseña previa verificación de la
+// actual. Cuenta como escritura (límites por usuario); las cuentas demo
+// reciben 403 desde el servicio, igual que con DELETE /me.
+meRouter.post(
+  '/me/password',
+  requireAuth,
+  limitWrites,
+  limitDemoWrites,
+  validateBody(changePasswordSchema),
+  async (req, res) => {
+    await changePassword(
+      getAuthenticatedUserId(req),
+      req.body as ChangePasswordInput,
+    );
+    res.status(204).end();
+  },
+);
 
 // DELETE /me -> 204. Borra la cuenta y sus datos en cascada.
 // Las cuentas demo no pueden borrarse por API (403): la de entrevista la

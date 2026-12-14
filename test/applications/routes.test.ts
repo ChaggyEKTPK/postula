@@ -369,6 +369,45 @@ describe('GET /applications/:id/events', () => {
   });
 });
 
+describe('GET /applications/export.csv', () => {
+  it('exporta las postulaciones propias con escape CSV correcto', async () => {
+    const creada = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .send({
+        empresa: 'CsvTest',
+        puesto: 'Backend',
+        notas: 'Con "comillas", y coma\nsalto de línea',
+      });
+
+    expect(creada.status).toBe(201);
+
+    const response = await request(app)
+      .get('/applications/export.csv')
+      .set(auth(tokenA));
+
+    expect(response.status).toBe(200);
+    expect(response.headers['content-type']).toContain('text/csv');
+    expect(response.headers['content-disposition']).toContain(
+      'postula-export.csv',
+    );
+    expect(response.text).toContain('id,empresa,puesto,url,modalidad');
+    expect(response.text).toContain('CsvTest');
+    expect(response.text).toContain('"Con ""comillas"", y coma');
+    expect(response.text).toContain('salto de línea"');
+
+    const ajena = await request(app)
+      .get('/applications/export.csv')
+      .set(auth(tokenB));
+
+    expect(ajena.text).not.toContain('CsvTest');
+
+    const sinToken = await request(app).get('/applications/export.csv');
+
+    expect(sinToken.status).toBe(401);
+  });
+});
+
 describe('DELETE /applications/:id', () => {
   it('borra la postulación y deja de aparecer', async () => {
     const creada = await request(app)

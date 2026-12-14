@@ -52,16 +52,34 @@ export const registerSchema = z.object({
  * contraseña más corta, el login debe poder intentarlo y responder 401 en vez
  * de 400. Solo se valida que venga y que no exceda el límite de bcrypt.
  */
+/**
+ * Contraseña actual al cambiarla (o al entrar): solo presencia y el tope de
+ * bcrypt, por el mismo motivo que en el login.
+ */
+const currentPasswordSchema = z
+  .string()
+  .min(1, 'La contraseña es obligatoria')
+  .refine(
+    (value) => Buffer.byteLength(value, 'utf8') <= 72,
+    'La contraseña no puede superar 72 bytes',
+  );
+
 export const loginSchema = z.object({
   email: emailSchema,
-  password: z
-    .string()
-    .min(1, 'La contraseña es obligatoria')
-    .refine(
-      (value) => Buffer.byteLength(value, 'utf8') <= 72,
-      'La contraseña no puede superar 72 bytes',
-    ),
+  password: currentPasswordSchema,
+});
+
+/**
+ * Cambio de contraseña autenticado (`POST /me/password`).
+ *
+ * La nueva contraseña sí debe cumplir las reglas del registro: es la que
+ * va a quedar guardada (hasheada) si todo sale bien.
+ */
+export const changePasswordSchema = z.object({
+  password_actual: currentPasswordSchema,
+  password_nueva: passwordSchema,
 });
 
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
+export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;

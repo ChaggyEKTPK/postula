@@ -81,6 +81,18 @@ function salaryText(datos: TemplateData): string {
   return 'a convenir';
 }
 
+/** Datos del perfil profesional que alimentan las plantillas, si existen. */
+export type TemplateProfile = {
+  titulo: string | null;
+  resumen: string | null;
+  experiencia: string | null;
+  habilidades: string | null;
+  formacion: string | null;
+  ubicacion: string | null;
+  telefono: string | null;
+  enlace_portafolio: string | null;
+};
+
 /** Extracto recortado de un texto largo, para no copiar la vacante entera. */
 function excerpt(text: string | null | undefined): string | null {
   if (!text) {
@@ -111,6 +123,9 @@ export function buildDocumentTemplate(
   datos: TemplateData,
   extra?: string | null,
   nombreUsuario?: string | null,
+  // Perfil profesional (Fase 4): si existe, sus secciones reemplazan los
+  // marcadores `[Completa: …]`; sin perfil o sin campo, queda el marcador.
+  perfil?: TemplateProfile | null,
 ): string {
   if (tipo === 'otro') {
     return '';
@@ -129,22 +144,30 @@ export function buildDocumentTemplate(
     return [
       datos.puesto,
       datos.empresa,
+      ...(perfil?.titulo ? [perfil.titulo] : []),
       '',
-      `Ubicación: ${datos.ubicacion ?? '—'} · Modalidad: ${datos.modalidad ?? '—'}`,
+      `Ubicación: ${perfil?.ubicacion ?? datos.ubicacion ?? '—'} · Modalidad: ${datos.modalidad ?? '—'}`,
       `Salario: ${salaryText(datos)}`,
       `Enlace: ${datos.url ?? '—'}`,
+      ...(perfil?.telefono ? [`Teléfono: ${perfil.telefono}`] : []),
+      ...(perfil?.enlace_portafolio
+        ? [`Portafolio: ${perfil.enlace_portafolio}`]
+        : []),
       '',
       'Extracto / notas',
       datos.notas ?? '—',
       ...lineasVacante,
+      ...(perfil?.resumen ? ['Perfil', perfil.resumen, ''] : []),
       'Experiencia',
-      '[Completa: empresas anteriores, logros medibles y herramientas usadas]',
+      perfil?.experiencia ??
+        '[Completa: empresas anteriores, logros medibles y herramientas usadas]',
       '',
       'Habilidades',
-      '[Completa: lenguajes, frameworks y herramientas principales]',
+      perfil?.habilidades ??
+        '[Completa: lenguajes, frameworks y herramientas principales]',
       '',
       'Formación',
-      '[Completa: título, institución y año]',
+      perfil?.formacion ?? '[Completa: título, institución y año]',
       '',
     ].join('\n');
   }
@@ -156,7 +179,9 @@ export function buildDocumentTemplate(
       `${datos.ubicacion ? ` (${datos.ubicacion})` : ''}` +
       `${datos.modalidad ? `, en modalidad ${datos.modalidad}` : ''}.`,
     ...lineasVacante,
-    '[Agrega aquí tu experiencia relevante para este puesto: logros, herramientas y resultados medibles.]',
+    perfil?.resumen ??
+      perfil?.experiencia ??
+      '[Agrega aquí tu experiencia relevante para este puesto: logros, herramientas y resultados medibles.]',
     '',
     'Quedo atento a la posibilidad de conversar sobre cómo puedo aportar al equipo.',
     '',
@@ -280,11 +305,27 @@ export async function createDocument(
       nombreUsuario = user.rows[0]?.nombre ?? null;
     }
 
+    // Perfil profesional (Fase 4): si el usuario lo completó, sus secciones
+    // alimentan la plantilla; si no existe fila, quedan los marcadores.
+    let perfil: TemplateProfile | null = null;
+
+    if (input.tipo === 'cv' || input.tipo === 'carta') {
+      const own = await pool.query<TemplateProfile>(
+        `SELECT titulo, resumen, experiencia, habilidades, formacion,
+                ubicacion, telefono, enlace_portafolio
+         FROM profiles WHERE user_id = $1`,
+        [userId],
+      );
+
+      perfil = own.rows[0] ?? null;
+    }
+
     contenido = buildDocumentTemplate(
       input.tipo,
       datos,
       descripcionVacante,
       nombreUsuario,
+      perfil,
     );
   }
 

@@ -65,6 +65,29 @@ describe('buildDocumentTemplate', () => {
     expect(cv).toContain('Salario: a convenir');
   });
 
+  it('con perfil profesional, el CV usa sus secciones en vez de marcadores', () => {
+    const cv = buildDocumentTemplate('cv', DATOS, null, 'Ada', {
+      titulo: 'Backend Developer · APIs',
+      resumen: 'PerfilZzq con foco en pagos.',
+      experiencia: 'ExperienciaPerfilZzq en fintech.',
+      habilidades: 'NodeZzq, PostgreSQL',
+      formacion: 'IngenieríaZzq',
+      ubicacion: 'Guadalajara',
+      telefono: '+52 33 0000 0000',
+      enlace_portafolio: 'https://ada.example.com',
+    });
+
+    expect(cv).toContain('Backend Developer · APIs');
+    expect(cv).toContain('Ubicación: Guadalajara');
+    expect(cv).toContain('Teléfono: +52 33 0000 0000');
+    expect(cv).toContain('Portafolio: https://ada.example.com');
+    expect(cv).toContain('PerfilZzq con foco en pagos.');
+    expect(cv).toContain('ExperienciaPerfilZzq en fintech.');
+    expect(cv).toContain('NodeZzq, PostgreSQL');
+    expect(cv).toContain('IngenieríaZzq');
+    expect(cv).not.toContain('[Completa:');
+  });
+
   it('el tipo «otro» empieza en blanco', () => {
     expect(buildDocumentTemplate('otro', DATOS)).toBe('');
   });

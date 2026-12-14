@@ -258,3 +258,34 @@ describe('ownership y cascada', () => {
     expect(lista.status).toBe(404);
   });
 });
+
+describe('con perfil profesional creado (Fase 4)', () => {
+  it('el CV generado usa las secciones del perfil en vez de marcadores', async () => {
+    const perfil = await request(app)
+      .put('/me/profile')
+      .set(auth(tokenA))
+      .send({
+        titulo: 'Backend Developer (perfil)',
+        experiencia: 'ExperienciaPerfilZzq en APIs de pagos.',
+        habilidades: 'NodeZzq, PostgreSQL',
+      });
+
+    expect(perfil.status).toBe(200);
+
+    const response = await request(app)
+      .post(`/applications/${applicationId}/documents`)
+      .set(auth(tokenA))
+      .send({ tipo: 'cv' });
+
+    expect(response.status).toBe(201);
+    expect(response.body.document.contenido).toContain(
+      'Backend Developer (perfil)',
+    );
+    expect(response.body.document.contenido).toContain(
+      'ExperienciaPerfilZzq en APIs de pagos.',
+    );
+    expect(response.body.document.contenido).not.toContain(
+      '[Completa: empresas anteriores',
+    );
+  });
+});

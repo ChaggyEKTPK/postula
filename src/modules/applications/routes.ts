@@ -30,6 +30,7 @@ import {
   changeApplicationStatus,
   createApplication,
   deleteApplication,
+  exportApplicationsCsv,
   getApplicationById,
   listApplicationEvents,
   listApplications,
@@ -91,6 +92,19 @@ applicationsRouter.get(
     res.json(result);
   },
 );
+
+// GET /applications/export.csv -> descarga CSV de las postulaciones propias.
+// Va antes de `/:id` para que Express no lo lea como un id «export.csv».
+applicationsRouter.get('/export.csv', async (req, res) => {
+  const csv = await exportApplicationsCsv(getAuthenticatedUserId(req));
+
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader(
+    'Content-Disposition',
+    'attachment; filename="postula-export.csv"',
+  );
+  res.send(csv);
+});
 
 /*
  * `/:id/estado` va antes de `/:id` para que quede claro el orden de rutas
