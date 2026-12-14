@@ -95,15 +95,24 @@ describe('createDemoInterviewAccount', () => {
     });
 
     // Una vacante queda como borrador y la otra convertida, enlazada a Globex.
+    // Acotado a esta cuenta: otros archivos de test insertan vacantes en
+    // paralelo y un conteo global bailaría según el orden de ejecución.
     const vinculacion = await pool.query<{
       convertidas: number;
       borradores: number;
       enlazadas: number;
     }>(
       `SELECT
-         (SELECT COUNT(*)::int FROM job_postings WHERE converted_at IS NOT NULL) AS convertidas,
-         (SELECT COUNT(*)::int FROM job_postings WHERE converted_at IS NULL) AS borradores,
-         (SELECT COUNT(*)::int FROM applications WHERE job_posting_id IS NOT NULL) AS enlazadas`,
+         (SELECT COUNT(*)::int FROM job_postings j
+            JOIN users u ON u.id = j.user_id
+            WHERE lower(u.email) = lower($1) AND j.converted_at IS NOT NULL) AS convertidas,
+         (SELECT COUNT(*)::int FROM job_postings j
+            JOIN users u ON u.id = j.user_id
+            WHERE lower(u.email) = lower($1) AND j.converted_at IS NULL) AS borradores,
+         (SELECT COUNT(*)::int FROM applications a
+            JOIN users u ON u.id = a.user_id
+            WHERE lower(u.email) = lower($1) AND a.job_posting_id IS NOT NULL) AS enlazadas`,
+      [email],
     );
     const vinculos = vinculacion.rows[0]!;
 

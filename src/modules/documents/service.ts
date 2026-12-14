@@ -1,17 +1,17 @@
 import { pool } from '../../db/pool.js';
+import { withTransaction } from '../../db/transaction.js';
 import {
   DEMO_MAX_DOCUMENTS_PER_APPLICATION,
-  isDemoUser,
 } from '../../lib/demo.js';
+import { isDemoUser } from '../../db/demo.js';
 import {
   BadRequestError,
   ForbiddenError,
   NotFoundError,
 } from '../../lib/errors.js';
-import { ensureApplicationOwned } from '../../lib/ownership.js';
+import { ensureApplicationOwned } from '../../db/ownership.js';
 import { decodeCursor, encodeCursor } from '../../lib/pagination.js';
 import type { PaginationQuery } from '../../lib/pagination.js';
-import { buildUpdateSet } from '../../lib/sql.js';
 import type {
   CreateDocumentInput,
   DocumentTipo,
@@ -34,8 +34,8 @@ import type {
 
 const COLUMNS = `id, application_id, tipo, titulo, contenido, created_at, updated_at`;
 
-/** Columnas editables por PATCH (allowlist del SQL). */
-const UPDATE_COLUMNS = ['titulo', 'contenido'] as const;
+/** Columnas de una versión anterior (snapshot inmutable). */
+const VERSION_COLUMNS = `id, document_id, titulo, contenido, created_at`;
 
 /** Largo máximo del extracto de la vacante que entra en la carta. */
 const EXCERPT_MAX = 1200;
@@ -52,6 +52,20 @@ export type Document = {
 
 export type ListDocumentsResult = {
   documents: Document[];
+  nextCursor: string | null;
+};
+
+/** Snapshot anterior de un documento: nunca se edita, solo se restaura. */
+export type DocumentVersion = {
+  id: string;
+  document_id: string;
+  titulo: string;
+  contenido: string;
+  created_at: Date;
+};
+
+export type ListDocumentVersionsResult = {
+  versions: DocumentVersion[];
   nextCursor: string | null;
 };
 
@@ -348,10 +362,13 @@ export async function createDocument(
 }
 
 /**
- * Actualiza título y/o contenido de un documento (al menos uno).
+ * Actualiza título y/o contenido de un documento, guardando antes la
+ * versión anterior como snapshot.
  *
- * El `UPDATE ... WHERE EXISTS` comprueba el ownership en la misma consulta;
- * si no actualiza nada, responde 404 sin filtrar el motivo.
+ * Todo en una transacción con el documento bloqueado (`FOR UPDATE`): si el
+ * nuevo estado es igual al actual no se crea versión (no es un cambio) y
+ * se devuelve tal cual. El ownership se comprueba en la misma consulta;
+ * ajeno o inexistente responde 404 sin filtrar el motivo.
  */
 export async function updateDocument(
   userId: string,
@@ -359,43 +376,183 @@ export async function updateDocument(
   documentId: string,
   input: UpdateDocumentInput,
 ): Promise<Document> {
-  const params: unknown[] = [documentId, applicationId];
-
-  const { assignments, values } = buildUpdateSet(
-    input,
-    UPDATE_COLUMNS,
-    params.length + 1,
-  );
-
-  params.push(...values);
-
-  if (assignments.length === 0) {
+  if (input.titulo === undefined && input.contenido === undefined) {
     throw new BadRequestError('Envía al menos un campo para actualizar');
   }
 
-  params.push(userId);
-  const userIdParam = `$${params.length}`;
+  return withTransaction(async (client) => {
+    const currentResult = await client.query<Document>(
+      `SELECT ${COLUMNS}
+       FROM application_documents
+       WHERE id = $1
+         AND application_id = $2
+         AND EXISTS (
+           SELECT 1 FROM applications
+           WHERE id = $2 AND user_id = $3
+         )
+       FOR UPDATE`,
+      [documentId, applicationId, userId],
+    );
 
-  const result = await pool.query<Document>(
-    `UPDATE application_documents
-     SET ${assignments.join(', ')}
-     WHERE id = $1
-       AND application_id = $2
-       AND EXISTS (
-         SELECT 1 FROM applications
-         WHERE id = $2 AND user_id = ${userIdParam}
-       )
-     RETURNING ${COLUMNS}`,
-    params,
+    const current = currentResult.rows[0];
+
+    if (!current) {
+      throw new NotFoundError('Documento no encontrado');
+    }
+
+    const titulo = input.titulo ?? current.titulo;
+    const contenido = input.contenido ?? current.contenido;
+
+    if (titulo === current.titulo && contenido === current.contenido) {
+      return current;
+    }
+
+    await client.query(
+      `INSERT INTO application_document_versions (document_id, titulo, contenido)
+       VALUES ($1, $2, $3)`,
+      [current.id, current.titulo, current.contenido],
+    );
+
+    const updated = await client.query<Document>(
+      `UPDATE application_documents
+       SET titulo = $2, contenido = $3
+       WHERE id = $1
+       RETURNING ${COLUMNS}`,
+      [current.id, titulo, contenido],
+    );
+
+    return updated.rows[0]!;
+  });
+}
+
+/**
+ * Lista las versiones anteriores de un documento, de la más reciente a la
+ * más antigua, con paginación keyset descendente.
+ */
+export async function listDocumentVersions(
+  userId: string,
+  applicationId: string,
+  documentId: string,
+  query: PaginationQuery,
+): Promise<ListDocumentVersionsResult> {
+  await ensureApplicationOwned(userId, applicationId);
+
+  const document = await pool.query(
+    'SELECT 1 FROM application_documents WHERE id = $1 AND application_id = $2',
+    [documentId, applicationId],
   );
 
-  const document = result.rows[0];
-
-  if (!document) {
+  if ((document.rowCount ?? 0) === 0) {
     throw new NotFoundError('Documento no encontrado');
   }
 
-  return document;
+  const params: unknown[] = [documentId];
+  let cursorCondition = '';
+
+  if (query.cursor) {
+    const cursor = decodeCursor(query.cursor);
+
+    params.push(cursor.value);
+    const createdAt = `$${params.length}`;
+    params.push(cursor.id);
+    const id = `$${params.length}`;
+
+    cursorCondition = `AND (date_trunc('milliseconds', created_at), id) < (${createdAt}::timestamptz, ${id}::uuid)`;
+  }
+
+  params.push(query.limit + 1);
+  const limit = `$${params.length}`;
+
+  const result = await pool.query<DocumentVersion>(
+    `SELECT ${VERSION_COLUMNS}
+     FROM application_document_versions
+     WHERE document_id = $1 ${cursorCondition}
+     ORDER BY date_trunc('milliseconds', created_at) DESC, id DESC
+     LIMIT ${limit}`,
+    params,
+  );
+
+  const hasMore = result.rows.length > query.limit;
+  const versions = hasMore ? result.rows.slice(0, query.limit) : result.rows;
+  const last = versions.at(-1);
+
+  return {
+    versions,
+    nextCursor:
+      hasMore && last ? encodeCursor(last.created_at, last.id) : null,
+  };
+}
+
+/**
+ * Restaura una versión anterior como contenido vigente.
+ *
+ * El estado que reemplaza queda a su vez como snapshot nueva, así que
+ * restaurar también es reversible: la versión que se acaba de dejar se
+ * puede volver a aplicar desde el historial. Si el documento ya está como
+ * la versión pedida, no se crea snapshot ni se toca nada.
+ */
+export async function restoreDocumentVersion(
+  userId: string,
+  applicationId: string,
+  documentId: string,
+  versionId: string,
+): Promise<Document> {
+  return withTransaction(async (client) => {
+    const currentResult = await client.query<Document>(
+      `SELECT ${COLUMNS}
+       FROM application_documents
+       WHERE id = $1
+         AND application_id = $2
+         AND EXISTS (
+           SELECT 1 FROM applications
+           WHERE id = $2 AND user_id = $3
+         )
+       FOR UPDATE`,
+      [documentId, applicationId, userId],
+    );
+
+    const current = currentResult.rows[0];
+
+    if (!current) {
+      throw new NotFoundError('Documento no encontrado');
+    }
+
+    const versionResult = await client.query<DocumentVersion>(
+      `SELECT ${VERSION_COLUMNS}
+       FROM application_document_versions
+       WHERE id = $1 AND document_id = $2`,
+      [versionId, documentId],
+    );
+
+    const version = versionResult.rows[0];
+
+    if (!version) {
+      throw new NotFoundError('Versión no encontrada');
+    }
+
+    if (
+      version.titulo === current.titulo &&
+      version.contenido === current.contenido
+    ) {
+      return current;
+    }
+
+    await client.query(
+      `INSERT INTO application_document_versions (document_id, titulo, contenido)
+       VALUES ($1, $2, $3)`,
+      [current.id, current.titulo, current.contenido],
+    );
+
+    const restored = await client.query<Document>(
+      `UPDATE application_documents
+       SET titulo = $2, contenido = $3
+       WHERE id = $1
+       RETURNING ${COLUMNS}`,
+      [current.id, version.titulo, version.contenido],
+    );
+
+    return restored.rows[0]!;
+  });
 }
 
 /** Borra un documento de una postulación del usuario (404 si no era suyo). */

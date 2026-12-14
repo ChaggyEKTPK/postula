@@ -7,7 +7,7 @@ API REST para registrar y dar seguimiento a postulaciones de empleo: empresas, p
 El objetivo es contar con una herramienta personal para organizar la búsqueda de trabajo y, al mismo tiempo, servir como proyecto de portafolio backend construido con TypeScript, Express y PostgreSQL.
 
 > **Última actualización:** 13 de diciembre de 2026.
-> **Versión del contrato:** 1.7.0 (consultable en `/openapi.json`).
+> **Versión del contrato:** 1.8.0 (consultable en `/openapi.json`).
 
 ---
 
@@ -57,6 +57,7 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - Migración `005_job_posting_conversion.sql`: vínculo `applications.job_posting_id` (índice único parcial) y `job_postings.converted_at`.
 - Migración `006_assisted_application.sql`: tablas `application_documents` y `application_checklist_items`, con triggers `updated_at`.
 - Migración `007_profiles.sql`: tabla `profiles` (perfil profesional, una fila por usuario) con trigger `updated_at`.
+- Migraciones `008_document_versions.sql` y `009_idempotency_keys.sql`: snapshots de documentos y llaves de idempotencia del alta.
 - Tipos de Express para `req.user`.
 - Configuración de build y ejecución en producción.
 - Despliegue de la API en **Render** y base de datos administrada en **Neon**.
@@ -71,6 +72,7 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **Perfil profesional** (`GET`/`PUT /me/profile`, Fase 4): datos estables de la persona (titular, resumen, experiencia, habilidades, formación, ubicación, teléfono y portafolio) que alimentan las plantillas de CV/carta en vez de los marcadores. Sin perfil, el GET devuelve `{ profile: null }`.
 - **Exportación CSV** (`GET /applications/export.csv`): descarga todas las postulaciones propias en CSV RFC 4180, orden cronológico, con escape correcto de comillas, comas y saltos de línea.
 - **Cambio de contraseña autenticado** (`POST /me/password`): exige la contraseña actual; en cuentas demo responde `403` para proteger la cuenta compartida de entrevistas. Los JWT ya emitidos siguen válidos hasta expirar.
+- **Versionado de documentos e idempotencia opcional** (Fase 5 «potencial», `1.8.0`): cada edición de un documento guarda la versión anterior (historial paginado y restore reversible), y `POST /applications` acepta la cabecera `Idempotency-Key` para que un reintento no duplique la postulación (`201` la primera vez, `200` al repetir; `409` si la llave se reusa con otro cuerpo). Sin cabecera, el alta se comporta como siempre.
 - **Estadísticas**: resumen por estado y modalidad, tasas de conversión, entrevistas, contactos, serie de 6 meses y tiempo medio hasta aplicar. Incluye el contador público `GET /public/counter` para la home del portafolio (total global o solo de `COUNTER_USER_EMAIL` si está configurado; nunca expone correos).
 - **Documentación OpenAPI 3.1** en `docs/openapi.yaml`, Swagger UI en `/docs` y especificación descargable en `/openapi.json`.
 - **Seed demo idempotente** (`npm run db:seed`) con usuario, 12 postulaciones, contactos, entrevistas e historial coherente; bloqueado en producción y contra bases remotas.
@@ -79,12 +81,12 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **CORS con allowlist** configurable por `CORS_ORIGINS`, preflight con caché y `X-Request-Id` expuesto al frontend.
 - **Logs JSON con `pino`**, id de correlación por petición, redacción de credenciales, URL sin query string y errores sin campos internos de PostgreSQL.
 - **Rate limit** de `/auth` (20 intentos por IP cada 15 minutos), `/public/stats` (60 peticiones por IP cada minuto) y escrituras autenticadas (200 por usuario cada 15 minutos; 50 en cuentas demo).
-- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, vacantes importadas, documentos, checklist, perfil, exportación CSV, documentación, seed, limpieza demo, cuenta demo de entrevistas, CORS, logging y rate limit con Vitest y Supertest (220 tests).
+- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, vacantes importadas, documentos, checklist, perfil, exportación CSV, documentación, seed, limpieza demo, cuenta demo de entrevistas, CORS, logging y rate limit con Vitest y Supertest (225 tests).
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
 ### Todavía no implementado
 
-- Nada de la visión post-v1 ni de la Fase 4: importación (Fase 1), búsqueda y conversión (Fase 2), postulación asistida (Fase 3), perfil profesional, exportación CSV y cambio de contraseña (Fase 4) están implementados en la API. Lo que sigue vive en el sitio (Fase 6 de `chaggy-dev`: panel de cuenta y perfil) y en el uso real (Semana 8 del roadmap).
+- Nada de la visión post-v1, la Fase 4 ni los dos potenciales menores: importación (Fase 1), búsqueda y conversión (Fase 2), postulación asistida (Fase 3), perfil/CSV/contraseña (Fase 4), versionado de documentos e idempotencia (1.8.0) están implementados en la API. Lo que sigue vive en el sitio (Fase 6 de `chaggy-dev`: panel de cuenta y perfil) y en el uso real (Semana 8 del roadmap); el correo transaccional queda para cuando se elija proveedor.
 
 ### Fuera de alcance de la v1
 
@@ -165,7 +167,7 @@ Cliente HTTP (curl, navegador, frontend)
         │
         └──────────┐
                    ▼
-           pg Pool (src/db/pool.ts)
+           pg Pool + ownership (src/db/)
                    │
                    ▼
             PostgreSQL 18
@@ -769,7 +771,7 @@ curl -X POST http://localhost:3000/applications/<id>/checklist \
   -d '{"texto":"Enviar segunda carta de seguimiento"}'
 ```
 
-Al crear un documento solo se pide `tipo` (`cv`, `carta` u `otro`): sin `contenido`, el servidor rellena una plantilla determinista con empresa, puesto, modalidad, ubicación, salario y notas de la postulación —y la descripción de la vacante si nació de una importación—. Si completaste tu perfil profesional (`PUT /me/profile`), la plantilla toma de ahí titular, resumen, experiencia, habilidades y formación; lo que falte queda como marcador `[Completa: …]`. No hay IA ni experiencia inventada: lo personal queda como marcador (`[Completa: …]`) para rellenar al editar. Enviar `contenido` pisa la plantilla; `tipo` no se edita después (para otro tipo se crea otro documento). Las cuentas demo topan en 5 documentos por postulación (`403` al superarlos).
+Al crear un documento solo se pide `tipo` (`cv`, `carta` u `otro`): sin `contenido`, el servidor rellena una plantilla determinista con empresa, puesto, modalidad, ubicación, salario y notas de la postulación —y la descripción de la vacante si nació de una importación—. Si completaste tu perfil profesional (`PUT /me/profile`), la plantilla toma de ahí titular, resumen, experiencia, habilidades y formación; lo que falte queda como marcador `[Completa: …]`. No hay IA ni experiencia inventada: lo personal queda como marcador (`[Completa: …]`) para rellenar al editar. Enviar `contenido` pisa la plantilla; `tipo` no se edita después (para otro tipo se crea otro documento). Las cuentas demo topan en 5 documentos por postulación (`403` al superarlos). Cada edición que cambia título o contenido guarda primero la versión anterior: se consulta el historial en `GET .../documents/:documentId/versions` y se restaura con `POST .../versions/:versionId/restore` (la restauración también deja snapshot de lo que reemplaza, así que es reversible).
 
 El checklist guarda pasos cortos y marcables (`completado`), ordenados por `orden` (sin `orden` explícito, el paso nuevo va al final). Las cuentas demo topan en 20 pasos por postulación. Ninguna de las dos rutas envía nada a portales: la persona revisa, edita y envía por su cuenta.
 
@@ -892,7 +894,7 @@ test/
     convert.test.ts     filtros de búsqueda, conversión enlazada e idempotencia
   documents/
     template.test.ts    plantillas cv/carta deterministas
-    routes.test.ts      generación, edición, ownership, tope demo y cascada
+    routes.test.ts      generación, edición, versiones, ownership y cascada
   checklist/
     routes.test.ts      orden, completado, ownership, tope demo y cascada
   profile/
@@ -943,7 +945,7 @@ Render inyecta `PORT` automáticamente. La aplicación escucha en `0.0.0.0` para
 
 `CORS_ORIGINS` está configurado con el origen público definitivo, `https://chaggy-dev.pages.dev`: la demo vive en `/proyectos/postula/demo/` de ese sitio y no se usará dominio propio. Las peticiones sin `Origin` (curl, health checks) se permiten igual; `http://localhost:4321` solo aplica en desarrollo.
 
-El deploy publica en `/openapi.json` la versión de `package.json` (hoy `1.7.0`, pendiente de desplegar al hacer push). El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me`, la `1.2.0` paginación de subrecursos y eventos, rate limit de escrituras, limpieza demo y la cuenta demo de entrevistas con topes, la `1.3.0` el contador público `/public/counter`, la `1.4.0` la importación de vacantes por URL (post-v1, Fase 1), la `1.5.0` su búsqueda con filtros y conversión a postulación (Fase 2) la `1.6.0` la postulación asistida (documentos y checklist, Fase 3) la `1.6.1` el acotamiento de `/public/stats` a `COUNTER_USER_EMAIL` con la cuenta demo enriquecida y la `1.7.0` el perfil profesional, la exportación CSV y el cambio de contraseña (Fase 4). Cada push a `main` redespliega automáticamente en Render; las migraciones `004`, `005` y `006` ya están aplicadas en Neon, y la `007` debe aplicarse con la conexión directa antes de usar el perfil.
+El deploy publica en `/openapi.json` la versión de `package.json` (hoy `1.8.0`, pendiente de desplegar al hacer push). El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me`, la `1.2.0` paginación de subrecursos y eventos, rate limit de escrituras, limpieza demo y la cuenta demo de entrevistas con topes, la `1.3.0` el contador público `/public/counter`, la `1.4.0` la importación de vacantes por URL (post-v1, Fase 1), la `1.5.0` su búsqueda con filtros y conversión a postulación (Fase 2) la `1.6.0` la postulación asistida (documentos y checklist, Fase 3) la `1.6.1` el acotamiento de `/public/stats` a `COUNTER_USER_EMAIL` con la cuenta demo enriquecida la `1.7.0` el perfil profesional, la exportación CSV y el cambio de contraseña (Fase 4) y la `1.8.0` el versionado de documentos y la idempotencia opcional. Cada push a `main` redespliega automáticamente en Render; las migraciones `004`–`007` ya están aplicadas en Neon, y la `008`/`009` deben aplicarse con la conexión directa antes de estrenar versiones e idempotencia.
 
 ### Neon
 
@@ -986,7 +988,7 @@ DATABASE_URL="postgresql://...@ep-xxx.../neondb?sslmode=require" \
 | `GET` | `/me/profile` | Perfil profesional del usuario (`null` si aún no existe). |
 | `PUT` | `/me/profile` | Crear o reemplazar el perfil profesional completo. |
 | `GET` | `/applications` | Listar postulaciones con filtros y paginación. |
-| `POST` | `/applications` | Crear una postulación y su evento inicial. |
+| `POST` | `/applications` | Crear una postulación y su evento inicial (acepta `Idempotency-Key` opcional). |
 | `GET` | `/applications/export.csv` | Descargar las postulaciones propias en CSV. |
 | `GET` | `/applications/:id` | Detalle de la postulación con sus 100 eventos más recientes. |
 | `PATCH` | `/applications/:id` | Actualizar campos (no `estado`). |
@@ -1005,6 +1007,8 @@ DATABASE_URL="postgresql://...@ep-xxx.../neondb?sslmode=require" \
 | `POST` | `/applications/:id/documents` | Crear un documento con plantilla generada. |
 | `PATCH` | `/applications/:id/documents/:documentId` | Editar título y contenido (no el tipo). |
 | `DELETE` | `/applications/:id/documents/:documentId` | Eliminar un documento. |
+| `GET` | `/applications/:id/documents/:documentId/versions` | Historial de versiones del documento (paginado). |
+| `POST` | `/applications/:id/documents/:documentId/versions/:versionId/restore` | Restaurar una versión anterior. |
 | `GET` | `/applications/:id/checklist` | Checklist completo, ordenado por `orden`. |
 | `POST` | `/applications/:id/checklist` | Agregar un paso. |
 | `PATCH` | `/applications/:id/checklist/:itemId` | Editar texto, marca y orden. |
@@ -1036,6 +1040,8 @@ La API prepara borradores y checklist; la persona revisa, edita, descarga y env�
 | `POST` | `/applications/:id/documents` | Crear un documento generando su plantilla (`cv`/`carta`/`otro`). |
 | `PATCH` | `/applications/:id/documents/:documentId` | Editar título y contenido. |
 | `DELETE` | `/applications/:id/documents/:documentId` | Eliminar un documento. |
+| `GET` | `/applications/:id/documents/:documentId/versions` | Historial de versiones del documento (paginado). |
+| `POST` | `/applications/:id/documents/:documentId/versions/:versionId/restore` | Restaurar una versión anterior. |
 | `GET` | `/applications/:id/checklist` | Checklist completo, ordenado por `orden`. |
 | `POST` | `/applications/:id/checklist` | Agregar un paso. |
 | `PATCH` | `/applications/:id/checklist/:itemId` | Editar texto, marca y/o posición. |
@@ -1062,11 +1068,11 @@ La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará d
 2. **Buscar vacantes** — implementado en la `1.5.0` sobre las vacantes importadas, con filtros por texto, empresa, modalidad, ubicación y fecha, más la conversión a postulación. Si existe una API oficial, esa fuente externa será una mejora posterior. No es una bolsa de trabajo ni un recolector indiscriminado.
 3. **Postulación asistida** — implementada en la `1.6.0`: borradores de CV/carta generados con plantillas deterministas desde los datos guardados (sin IA) y checklist de pasos marcables, por postulación. La persona revisa, edita y envía manualmente.
 4. **Cuenta y uso propio** — implementado en la `1.7.0`: perfil profesional que alimenta las plantillas de documentos, exportación CSV de las postulaciones y cambio de contraseña autenticado (403 en cuentas demo). Sin proveedor de correo de momento.
-5. **Potencial** — opcional y posterior: versionado de documentos, idempotencia opcional en `POST /applications` y, con un proveedor de correo, recuperación de contraseña, verificación de email y notificaciones.
+5. **Potencial** — versionado de documentos e idempotencia opcional implementados en la `1.8.0`; queda para después, con un proveedor de correo: recuperación de contraseña, verificación de email y notificaciones.
 
 **Fuera de alcance:** envío automático a portales, scraping que viole términos de uso, login con credenciales de portales, CAPTCHA/2FA, almacenamiento de contraseñas de terceros y postulaciones masivas automáticas.
 
-**Orden seguido:** v1 cerrada (`1.3.0`) → Fase 1, importar vacante por URL (`1.4.0`) → Fase 2, buscar y convertir (`1.5.0`) → Fase 3, postulación asistida (`1.6.0`) → Fase 4, cuenta y uso propio (`1.7.0`) → Fase 5, potencial (versiones, idempotencia, correo).
+**Orden seguido:** v1 cerrada (`1.3.0`) → Fase 1, importar vacante por URL (`1.4.0`) → Fase 2, buscar y convertir (`1.5.0`) → Fase 3, postulación asistida (`1.6.0`) → Fase 4, cuenta y uso propio (`1.7.0`) → Fase 5, potencial (versiones e idempotencia en la `1.8.0`; el correo queda para después).
 
 ---
 
@@ -1079,6 +1085,7 @@ La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará d
 - El login responde con el mismo error para correo inexistente y contraseña incorrecta, para no revelar qué cuentas existen.
 - `DELETE /me` borra la cuenta y, por las claves foráneas en cascada, sus postulaciones, contactos, entrevistas e historial. El JWT deja de ser útil aunque no haya expirado.
 - El cambio de contraseña (`POST /me/password`) exige la contraseña actual y responde `403` en cuentas demo, para proteger la cuenta compartida de entrevistas; los JWT ya emitidos siguen válidos hasta expirar (no hay revocación de sesiones).
+- La idempotencia guarda solo el sha256 del cuerpo (nunca el cuerpo) junto a la llave; las versiones de documentos conservan el texto anterior de los documentos propios del usuario.
 - El registro está abierto: cualquiera puede crear una cuenta. Las cuentas de demo deben usar `@demo.postula.local` y se limpian con `npm run db:cleanup`; no guardes datos sensibles de terceros.
 - `requireAuth` comprueba que la cuenta siga existiendo. Un JWT de una cuenta borrada ya no sirve aunque no haya expirado: todas las rutas protegidas responden `401`.
 - Las escrituras autenticadas están limitadas a 200 por usuario cada 15 minutos; el resto de lecturas no consumen ese cupo.

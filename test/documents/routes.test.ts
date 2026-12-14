@@ -259,6 +259,101 @@ describe('ownership y cascada', () => {
   });
 });
 
+describe('versiones de documento', () => {
+  it('cada edición guarda la anterior y restaurar la intercambia', async () => {
+    const creado = await request(app)
+      .post(`/applications/${applicationId}/documents`)
+      .set(auth(tokenA))
+      .send({ tipo: 'otro', titulo: 'Doc', contenido: 'v1' });
+
+    const id = creado.body.document.id as string;
+
+    await request(app)
+      .patch(`/applications/${applicationId}/documents/${id}`)
+      .set(auth(tokenA))
+      .send({ contenido: 'v2' });
+
+    await request(app)
+      .patch(`/applications/${applicationId}/documents/${id}`)
+      .set(auth(tokenA))
+      .send({ titulo: 'Doc 2' });
+
+    const historial = await request(app)
+      .get(`/applications/${applicationId}/documents/${id}/versions`)
+      .set(auth(tokenA));
+
+    expect(historial.status).toBe(200);
+    expect(historial.body.versions).toHaveLength(2);
+    // Más reciente primero: el estado (Doc, v2) antes de titularse Doc 2.
+    expect(historial.body.versions[0].titulo).toBe('Doc');
+    expect(historial.body.versions[0].contenido).toBe('v2');
+    expect(historial.body.versions[1].contenido).toBe('v1');
+
+    const primeraVersion = historial.body.versions[1].id as string;
+
+    const restaurado = await request(app)
+      .post(
+        `/applications/${applicationId}/documents/${id}/versions/${primeraVersion}/restore`,
+      )
+      .set(auth(tokenA));
+
+    expect(restaurado.status).toBe(200);
+    expect(restaurado.body.document.titulo).toBe('Doc');
+    expect(restaurado.body.document.contenido).toBe('v1');
+
+    // Restaurar dejó snapshot del estado reemplazado: 3 versiones.
+    const trasRestaurar = await request(app)
+      .get(`/applications/${applicationId}/documents/${id}/versions`)
+      .set(auth(tokenA));
+
+    expect(trasRestaurar.body.versions).toHaveLength(3);
+
+    // Restaurar lo mismo otra vez no crea snapshot nueva (sin cambio).
+    const repetido = await request(app)
+      .post(
+        `/applications/${applicationId}/documents/${id}/versions/${primeraVersion}/restore`,
+      )
+      .set(auth(tokenA));
+
+    expect(repetido.status).toBe(200);
+
+    const final = await request(app)
+      .get(`/applications/${applicationId}/documents/${id}/versions`)
+      .set(auth(tokenA));
+
+    expect(final.body.versions).toHaveLength(3);
+  });
+
+  it('versiones ajenas responden 404 y versión inexistente también', async () => {
+    const creado = await request(app)
+      .post(`/applications/${applicationId}/documents`)
+      .set(auth(tokenA))
+      .send({ tipo: 'otro', titulo: 'Privado', contenido: 'v1' });
+
+    const id = creado.body.document.id as string;
+
+    await request(app)
+      .patch(`/applications/${applicationId}/documents/${id}`)
+      .set(auth(tokenA))
+      .send({ contenido: 'v2' });
+
+    const ajena = await request(app)
+      .get(`/applications/${applicationId}/documents/${id}/versions`)
+      .set(auth(tokenB));
+
+    expect(ajena.status).toBe(404);
+
+    const restauracion = await request(app)
+      .post(
+        `/applications/${applicationId}/documents/${id}/versions/00000000-0000-4000-8000-000000000000/restore`,
+      )
+      .set(auth(tokenA));
+
+    expect(restauracion.status).toBe(404);
+    expect(restauracion.body.error).toContain('Versión no encontrada');
+  });
+});
+
 describe('con perfil profesional creado (Fase 4)', () => {
   it('el CV generado usa las secciones del perfil en vez de marcadores', async () => {
     const perfil = await request(app)

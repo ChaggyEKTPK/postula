@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Postula API
-  version: 1.7.0
+  version: 1.8.0
   description: |
     API REST para registrar y dar seguimiento a postulaciones de empleo:
     empresas, puestos, estados, contactos, entrevistas y estadísticas.
@@ -395,8 +395,20 @@ paths:
     post:
       tags: [Postulaciones]
       summary: Crear una postulación
-      description: Crea la postulación y registra el evento inicial en una transacción.
+      description: |
+        Crea la postulación y registra el evento inicial en una transacción.
+        Con la cabecera opcional `Idempotency-Key`, un reintento con el mismo
+        cuerpo devuelve la misma postulación con `200` en vez de duplicarla;
+        la misma llave con otro cuerpo responde `409`.
       operationId: createApplication
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Llave opcional de idempotencia (1–255 caracteres `[A-Za-z0-9_-]`).
+          schema:
+            type: string
+            maxLength: 255
       requestBody:
         required: true
         content:
@@ -414,6 +426,12 @@ paths:
               estado: aplicado
               aplicado_en: '2026-11-28'
       responses:
+        '200':
+          description: Esta llave de idempotencia ya creó la postulación; se devuelve la misma sin duplicar.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApplicationResponse'
         '201':
           description: Postulación creada.
           content:
@@ -426,6 +444,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
   /applications/{id}:
     parameters:
       - $ref: '#/components/parameters/ApplicationId'
@@ -868,6 +888,58 @@ paths:
       responses:
         '204':
           description: Documento eliminado.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /applications/{id}/documents/{documentId}/versions:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+      - $ref: '#/components/parameters/DocumentId'
+    get:
+      tags: [Postulaciones]
+      summary: Historial de versiones de un documento
+      description: |
+        Snapshots anteriores del documento, de la más reciente a la más
+        antigua. Cada edición que cambia título o contenido guarda la
+        versión anterior. Paginación keyset descendente.
+      operationId: listDocumentVersions
+      parameters:
+        - $ref: '#/components/parameters/PaginationLimit'
+        - $ref: '#/components/parameters/PaginationCursor'
+      responses:
+        '200':
+          description: Página de versiones.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentVersionList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /applications/{id}/documents/{documentId}/versions/{versionId}/restore:
+    parameters:
+      - $ref: '#/components/parameters/ApplicationId'
+      - $ref: '#/components/parameters/DocumentId'
+      - $ref: '#/components/parameters/VersionId'
+    post:
+      tags: [Postulaciones]
+      summary: Restaurar una versión de documento
+      description: |
+        Vuelve el documento al título/contenido de la versión indicada. El
+        estado reemplazado queda a su vez como versión nueva, así que
+        restaurar también es reversible.
+      operationId: restoreDocumentVersion
+      responses:
+        '200':
+          description: Documento restaurado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentResponse'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '404':
@@ -1349,6 +1421,14 @@ components:
       in: path
       required: true
       description: UUID del documento.
+      schema:
+        type: string
+        format: uuid
+    VersionId:
+      name: versionId
+      in: path
+      required: true
+      description: UUID de la versión (snapshot) a restaurar.
       schema:
         type: string
         format: uuid
@@ -2612,3 +2692,41 @@ components:
           format: password
           minLength: 8
           description: Debe cumplir las mismas reglas que la contraseña de registro.
+    DocumentVersion:
+      type: object
+      required:
+        - id
+        - document_id
+        - titulo
+        - contenido
+        - created_at
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+        document_id:
+          type: string
+          format: uuid
+        titulo:
+          type: string
+          maxLength: 200
+        contenido:
+          type: string
+          maxLength: 20000
+        created_at:
+          type: string
+          format: date-time
+          description: Cuándo se guardó esta versión (al editar el documento).
+    DocumentVersionList:
+      type: object
+      required: [versions, nextCursor]
+      additionalProperties: false
+      properties:
+        versions:
+          type: array
+          items:
+            $ref: '#/components/schemas/DocumentVersion'
+        nextCursor:
+          type: [string, 'null']
+          description: Cursor para la siguiente página, o `null` si no hay más.

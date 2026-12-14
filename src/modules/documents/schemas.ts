@@ -70,5 +70,12 @@ export const documentParamsSchema = z.object({
   documentId: z.uuid('El documentId debe ser un UUID'),
 });
 
+/** `:id`, `:documentId` y `:versionId` (snapshot a restaurar). */
+export const documentVersionParamsSchema = z.object({
+  id: z.uuid('El id debe ser un UUID'),
+  documentId: z.uuid('El documentId debe ser un UUID'),
+  versionId: z.uuid('El versionId debe ser un UUID'),
+});
+
 export type CreateDocumentInput = z.infer<typeof createDocumentSchema>;
 export type UpdateDocumentInput = z.infer<typeof updateDocumentSchema>;

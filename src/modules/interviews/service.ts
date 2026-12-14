@@ -1,10 +1,10 @@
 import { pool } from '../../db/pool.js';
 import {
   DEMO_MAX_INTERVIEWS_PER_APPLICATION,
-  isDemoUser,
 } from '../../lib/demo.js';
+import { isDemoUser } from '../../db/demo.js';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../../lib/errors.js';
-import { ensureApplicationOwned } from '../../lib/ownership.js';
+import { ensureApplicationOwned } from '../../db/ownership.js';
 import { decodeCursor, encodeCursor } from '../../lib/pagination.js';
 import type { PaginationQuery } from '../../lib/pagination.js';
 import { buildUpdateSet } from '../../lib/sql.js';

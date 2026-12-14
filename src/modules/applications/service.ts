@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { pool } from '../../db/pool.js';
 import { withTransaction } from '../../db/transaction.js';
-import { DEMO_MAX_APPLICATIONS, isDemoUser } from '../../lib/demo.js';
-import { BadRequestError, ForbiddenError, NotFoundError } from '../../lib/errors.js';
-import { ensureApplicationOwned } from '../../lib/ownership.js';
+import { DEMO_MAX_APPLICATIONS } from '../../lib/demo.js';
+import { isDemoUser } from '../../db/demo.js';
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../../lib/errors.js';
+import { ensureApplicationOwned } from '../../db/ownership.js';
 import { decodeCursor, encodeCursor } from '../../lib/pagination.js';
 import type { PaginationQuery } from '../../lib/pagination.js';
 import { rethrowCheckViolation } from '../../lib/pg-errors.js';
@@ -219,6 +221,100 @@ export async function createApplication(
       error,
       'Datos inválidos para la postulación',
     );
+  }
+}
+
+/** Operación de las llaves de idempotencia guardadas en esta tabla. */
+const IDEMPOTENCY_OPERATION = 'POST /applications';
+
+/** JSON con claves ordenadas: el mismo cuerpo lógico siempre hashea igual. */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'null';
+  }
+
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(',')}]`;
+  }
+
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`);
+
+  return `{${entries.join(',')}}`;
+}
+
+/**
+ * Crea una postulación con idempotencia opcional por llave del cliente.
+ *
+ * Primera llamada con una llave: crea y responde `created: true`. La
+ * repetición con la misma llave y el mismo cuerpo devuelve la postulación
+ * ya creada (`created: false`); con otro cuerpo responde 409, porque
+ * reutilizar la llave en una operación distinta es un error del cliente,
+ * no un reintento. El cuerpo no se guarda: solo su sha256.
+ *
+ * La concurrencia se serializa con un advisory lock por (usuario, llave)
+ * dentro de la misma transacción que crea: dos envíos simultáneos con la
+ * misma llave no pueden colarse ambos a crear.
+ */
+export async function createApplicationIdempotent(
+  userId: string,
+  input: CreateApplicationInput,
+  idempotencyKey: string,
+): Promise<{ application: Application; created: boolean }> {
+  const requestHash = createHash('sha256')
+    .update(canonicalJson(input))
+    .digest('hex');
+
+  try {
+    return await withTransaction(async (client) => {
+      await client.query(
+        'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+        [`${userId}:${IDEMPOTENCY_OPERATION}:${idempotencyKey}`],
+      );
+
+      const existing = await client.query<{
+        request_hash: string;
+        application_id: string;
+      }>(
+        `SELECT request_hash, application_id
+         FROM idempotency_keys
+         WHERE user_id = $1 AND operation = $2 AND idempotency_key = $3`,
+        [userId, IDEMPOTENCY_OPERATION, idempotencyKey],
+      );
+
+      const seen = existing.rows[0];
+
+      if (seen) {
+        if (seen.request_hash !== requestHash) {
+          throw new ConflictError(
+            'La clave de idempotencia ya se usó con otros datos',
+          );
+        }
+
+        const application = await client.query<Application>(
+          `SELECT ${COLUMNS} FROM applications WHERE id = $1 AND user_id = $2`,
+          [seen.application_id, userId],
+        );
+
+        return { application: application.rows[0]!, created: false };
+      }
+
+      const application = await createApplicationRecord(client, userId, input);
+
+      await client.query(
+        `INSERT INTO idempotency_keys (
+           user_id, operation, idempotency_key, request_hash, application_id
+         )
+         VALUES ($1, $2, $3, $4, $5)`,
+        [userId, IDEMPOTENCY_OPERATION, idempotencyKey, requestHash, application.id],
+      );
+
+      return { application, created: true };
+    });
+  } catch (error) {
+    rethrowCheckViolation(error, 'Datos inválidos para la postulación');
   }
 }
 

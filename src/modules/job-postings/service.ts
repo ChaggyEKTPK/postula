@@ -2,8 +2,8 @@ import { pool } from '../../db/pool.js';
 import { withTransaction } from '../../db/transaction.js';
 import {
   DEMO_MAX_JOB_POSTINGS,
-  isDemoUser,
 } from '../../lib/demo.js';
+import { isDemoUser } from '../../db/demo.js';
 import {
   ForbiddenError,
   NotFoundError,

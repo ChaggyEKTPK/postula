@@ -369,6 +369,72 @@ describe('GET /applications/:id/events', () => {
   });
 });
 
+describe('POST /applications con Idempotency-Key', () => {
+  it('un reintento con la misma llave devuelve la misma postulación (200)', async () => {
+    const body = { empresa: 'Idempotente', puesto: 'Backend' };
+
+    const primera = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .set('Idempotency-Key', 'test-key-uno')
+      .send(body);
+
+    expect(primera.status).toBe(201);
+
+    const segunda = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .set('Idempotency-Key', 'test-key-uno')
+      .send(body);
+
+    expect(segunda.status).toBe(200);
+    expect(segunda.body.application.id).toBe(primera.body.application.id);
+
+    const lista = await request(app)
+      .get('/applications?q=Idempotente')
+      .set(auth(tokenA));
+
+    // Otra prueba del archivo también crea una empresa «Idempotente»;
+    // lo que garantiza la llave es que ESTA postulación aparezca una vez.
+    expect(
+      lista.body.applications.filter(
+        (application: { id: string }) =>
+          application.id === primera.body.application.id,
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('la misma llave con otro cuerpo responde 409', async () => {
+    const response = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .set('Idempotency-Key', 'test-key-uno')
+      .send({ empresa: 'Idempotente', puesto: 'Frontend' });
+
+    expect(response.status).toBe(409);
+  });
+
+  it('una llave distinta crea otra postulación y una inválida da 400', async () => {
+    const body = { empresa: 'Idempotente', puesto: 'Backend' };
+
+    const otra = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .set('Idempotency-Key', 'test-key-dos')
+      .send(body);
+
+    expect(otra.status).toBe(201);
+
+    const invalida = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .set('Idempotency-Key', 'con espacios!')
+      .send(body);
+
+    expect(invalida.status).toBe(400);
+  });
+});
+
 describe('GET /applications/export.csv', () => {
   it('exporta las postulaciones propias con escape CSV correcto', async () => {
     const creada = await request(app)

@@ -9,6 +9,7 @@ import {
   validateParams,
   validateQuery,
 } from '../../middleware/validate.js';
+import { BadRequestError } from '../../lib/errors.js';
 import { paginationQuerySchema } from '../../lib/pagination.js';
 import type { PaginationQuery } from '../../lib/pagination.js';
 import { checklistRouter } from '../checklist/routes.js';
@@ -29,6 +30,7 @@ import {
 import {
   changeApplicationStatus,
   createApplication,
+  createApplicationIdempotent,
   deleteApplication,
   exportApplicationsCsv,
   getApplicationById,
@@ -65,17 +67,54 @@ function getApplicationId(req: Request): string {
   return (req.params as { id: string }).id;
 }
 
+/**
+ * Llave de idempotencia opcional del alta.
+ *
+ * Formato cerrado a propósito: 1–255 caracteres `[A-Za-z0-9_-]`. Sin
+ * cabecera el comportamiento es el de siempre (crear); con una llave
+ * malformada se responde 400 en vez de ignorarla en silencio.
+ */
+function getIdempotencyKey(req: Request): string | undefined {
+  const key = req.header('idempotency-key');
+
+  if (key === undefined) {
+    return undefined;
+  }
+
+  if (!/^[A-Za-z0-9_-]{1,255}$/.test(key)) {
+    throw new BadRequestError('Idempotency-Key inválida');
+  }
+
+  return key;
+}
+
 // POST /applications -> crea y registra el evento inicial.
+// Con `Idempotency-Key`, un reintento con el mismo cuerpo devuelve la
+// misma postulación con 200 en vez de duplicarla.
 applicationsRouter.post(
   '/',
   validateBody(createApplicationSchema),
   async (req, res) => {
-    const application = await createApplication(
+    const input = req.body as CreateApplicationInput;
+    const key = getIdempotencyKey(req);
+
+    if (key === undefined) {
+      const application = await createApplication(
+        getAuthenticatedUserId(req),
+        input,
+      );
+
+      res.status(201).json({ application });
+      return;
+    }
+
+    const { application, created } = await createApplicationIdempotent(
       getAuthenticatedUserId(req),
-      req.body as CreateApplicationInput,
+      input,
+      key,
     );
 
-    res.status(201).json({ application });
+    res.status(created ? 201 : 200).json({ application });
   },
 );
 

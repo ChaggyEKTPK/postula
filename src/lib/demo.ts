@@ -1,5 +1,3 @@
-import { pool } from '../db/pool.js';
-
 /**
  * Cuentas demo: dominio reservado y topes de uso.
  *
@@ -43,17 +41,8 @@ export function isDemoEmail(email: string | undefined): boolean {
 }
 
 /**
- * `true` si la cuenta del id usa el dominio demo.
- *
- * Los servicios reciben solo el `userId`, así que esta consulta resuelve
- * si aplican los topes demo antes de crear filas. Es un `SELECT` por PK y
- * solo se ejecuta en operaciones de creación.
+ * La consulta «¿esta cuenta es demo?» se movió a `src/db/demo.ts`:
+ * necesita el pool, y mantenerla aquí cerraba el ciclo `db↔lib`. Este
+ * módulo queda sin dependencias de infraestructura (solo constantes y la
+ * comprobación pura del correo).
  */
-export async function isDemoUser(userId: string): Promise<boolean> {
-  const result = await pool.query<{ email: string }>(
-    'SELECT email FROM users WHERE id = $1',
-    [userId],
-  );
-
-  return isDemoEmail(result.rows[0]?.email);
-}

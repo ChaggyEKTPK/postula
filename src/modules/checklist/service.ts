@@ -1,14 +1,14 @@
 import { pool } from '../../db/pool.js';
 import {
   DEMO_MAX_CHECKLIST_ITEMS_PER_APPLICATION,
-  isDemoUser,
 } from '../../lib/demo.js';
+import { isDemoUser } from '../../db/demo.js';
 import {
   BadRequestError,
   ForbiddenError,
   NotFoundError,
 } from '../../lib/errors.js';
-import { ensureApplicationOwned } from '../../lib/ownership.js';
+import { ensureApplicationOwned } from '../../db/ownership.js';
 import { buildUpdateSet } from '../../lib/sql.js';
 import type {
   CreateChecklistItemInput,

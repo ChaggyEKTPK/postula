@@ -1,8 +1,12 @@
-import { pool } from '../db/pool.js';
-import { NotFoundError } from './errors.js';
+import { pool } from './pool.js';
+import { NotFoundError } from '../lib/errors.js';
 
 /**
  * Comprueba que una postulación existe y pertenece al usuario.
+ *
+ * Vive en `src/db/` y no en `src/lib/` a propósito: necesita el pool, y
+ * que `lib` importara `db` cerraba un ciclo de paquetes (`db/pool` ya
+ * importa `lib/logger`). Junto al pool, el grafo queda en una dirección.
  *
  * Los subrecursos (contactos y entrevistas) no guardan `user_id`: el dueño se
  * deduce a través de la postulación. Responder 404 tanto si no existe como si

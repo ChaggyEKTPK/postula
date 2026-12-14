@@ -11,6 +11,7 @@ import {
   applicationParamsSchema,
   createDocumentSchema,
   documentParamsSchema,
+  documentVersionParamsSchema,
   updateDocumentSchema,
   type CreateDocumentInput,
   type UpdateDocumentInput,
@@ -19,6 +20,8 @@ import {
   createDocument,
   deleteDocument,
   listDocuments,
+  listDocumentVersions,
+  restoreDocumentVersion,
   updateDocument,
 } from './service.js';
 
@@ -39,6 +42,11 @@ function getApplicationId(req: Request): string {
 /** Lee el `:documentId` del documento desde los parámetros ya validados por Zod. */
 function getDocumentId(req: Request): string {
   return (req.params as { documentId: string }).documentId;
+}
+
+/** Lee el `:versionId` de la snapshot desde los parámetros ya validados por Zod. */
+function getVersionId(req: Request): string {
+  return (req.params as { versionId: string }).versionId;
 }
 
 // GET /applications/:id/documents
@@ -84,6 +92,39 @@ documentsRouter.patch(
       getApplicationId(req),
       getDocumentId(req),
       req.body as UpdateDocumentInput,
+    );
+
+    res.json({ document });
+  },
+);
+
+// GET /applications/:id/documents/:documentId/versions
+documentsRouter.get(
+  '/:documentId/versions',
+  validateParams(documentParamsSchema),
+  validateQuery(paginationQuerySchema),
+  async (req, res) => {
+    const result = await listDocumentVersions(
+      getAuthenticatedUserId(req),
+      getApplicationId(req),
+      getDocumentId(req),
+      res.locals.query as PaginationQuery,
+    );
+
+    res.json(result);
+  },
+);
+
+// POST /applications/:id/documents/:documentId/versions/:versionId/restore
+documentsRouter.post(
+  '/:documentId/versions/:versionId/restore',
+  validateParams(documentVersionParamsSchema),
+  async (req, res) => {
+    const document = await restoreDocumentVersion(
+      getAuthenticatedUserId(req),
+      getApplicationId(req),
+      getDocumentId(req),
+      getVersionId(req),
     );
 
     res.json({ document });

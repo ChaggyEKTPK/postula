@@ -126,6 +126,8 @@ const EXPECTED_OPERATIONS = [
   'POST /applications/{id}/documents',
   'PATCH /applications/{id}/documents/{documentId}',
   'DELETE /applications/{id}/documents/{documentId}',
+  'GET /applications/{id}/documents/{documentId}/versions',
+  'POST /applications/{id}/documents/{documentId}/versions/{versionId}/restore',
   'GET /applications/{id}/checklist',
   'POST /applications/{id}/checklist',
   'PATCH /applications/{id}/checklist/{itemId}',
