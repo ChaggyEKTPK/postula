@@ -96,6 +96,37 @@ Decidido, no olvidado:
 
 La v1.1 y la demo pública ya existen (la API va en la 1.6.0); estos puntos se revisarán cuando se planifique una fase posterior, como la generación de borradores con IA o la verificación de email con un proveedor de correo.
 
+### Decisiones tras la auditoría de la demo (13 dic 2026)
+
+La auditoría comparó las 37 operaciones de la API con la demo del portafolio
+(`chaggy-dev`): la demo llama a 31, varias a medias. De ahí sale este orden:
+
+- **La demostración completa se construye primero en la UI y en la siembra.**
+  La Fase 5 de `chaggy-dev` consume lo que la 1.6.0 ya expone (filtros, cursor,
+  detalle, nota de estado, estadísticas completas). En este repo solo hacen
+  falta dos retoques: enriquecer la cuenta demo de entrevistas con una vacante
+  borrador, una convertida, documentos y checklist de ejemplo, y acotar
+  `GET /public/stats` a `COUNTER_USER_EMAIL` cuando esté fijado, igual que
+  `/public/counter`, para que las cifras públicas no sumen cuentas demo.
+- **Siguiente backend propio, en este orden:** perfil profesional
+  (migración `007`, alimenta las plantillas de CV/carta en vez de marcadores),
+  exportación CSV (`GET /applications/export.csv`) y cambio de contraseña
+  autenticado. El cambio de contraseña no aplicará a cuentas demo, igual que
+  el borrado de cuenta, para proteger la cuenta compartida de entrevistas.
+- **Se mantiene lo ya decidido:** las cuentas demo no se borran por API (403);
+  **sin retención de cuentas normales inactivas** (una pausa en la búsqueda no
+  debe costar la cuenta ni sus datos); **sin reglas duras de transición de
+  estado** (el tracker registra la realidad, p. ej. reaplicar a una empresa);
+  sin IA externa ni envío automático a portales.
+- **Después, y solo con proveedor de correo:** recuperación de contraseña,
+  verificación de email y notificaciones. Antes o en paralelo, si se decide:
+  versionado de documentos e idempotencia opcional en `POST /applications`.
+  Refresh tokens y revocación de sesiones quedan como cambio mayor de sesión,
+  no como requisito de la demo.
+
+El detalle por fases está en el [Roadmap](#roadmap) (Fase 4 y Fase 5 post-v1) y
+en `chaggy-dev/docs/FASES.md` (Fases 5, 6 y 7).
+
 ---
 
 ## Arquitectura
@@ -1018,10 +1049,12 @@ La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará d
 1. **Importar vacantes por URL** — implementado en la `1.4.0`. La persona pega el enlace de una vacante; la API la descarga con guardas anti-SSRF, normaliza los datos (JSON-LD/OpenGraph) y guarda un borrador. Solo enlaces proporcionados por el usuario; nada de scraping masivo.
 2. **Buscar vacantes** — implementado en la `1.5.0` sobre las vacantes importadas, con filtros por texto, empresa, modalidad, ubicación y fecha, más la conversión a postulación. Si existe una API oficial, esa fuente externa será una mejora posterior. No es una bolsa de trabajo ni un recolector indiscriminado.
 3. **Postulación asistida** — implementada en la `1.6.0`: borradores de CV/carta generados con plantillas deterministas desde los datos guardados (sin IA) y checklist de pasos marcables, por postulación. La persona revisa, edita y envía manualmente.
+4. **Cuenta y uso propio** — planificado tras la auditoría de la demo (13 dic 2026): perfil profesional que alimenta las plantillas de documentos, exportación CSV de las postulaciones y cambio de contraseña autenticado. Sin proveedor de correo de momento.
+5. **Potencial** — opcional y posterior: versionado de documentos, idempotencia opcional en `POST /applications` y, con un proveedor de correo, recuperación de contraseña, verificación de email y notificaciones.
 
 **Fuera de alcance:** envío automático a portales, scraping que viole términos de uso, login con credenciales de portales, CAPTCHA/2FA, almacenamiento de contraseñas de terceros y postulaciones masivas automáticas.
 
-**Orden seguido:** v1 cerrada (`1.3.0`) → Fase 1, importar vacante por URL (`1.4.0`) → Fase 2, buscar y convertir (`1.5.0`) → Fase 3, postulación asistida (`1.6.0`).
+**Orden seguido:** v1 cerrada (`1.3.0`) → Fase 1, importar vacante por URL (`1.4.0`) → Fase 2, buscar y convertir (`1.5.0`) → Fase 3, postulación asistida (`1.6.0`) → Fase 4, cuenta y uso propio (perfil, CSV, contraseña) → Fase 5, potencial (versiones, idempotencia, correo).
 
 ---
 
@@ -1139,6 +1172,9 @@ La suite de integración necesita PostgreSQL. Levanta el contenedor (`docker com
 | Semana 8 | Pendiente | Uso real, retroalimentación y ajustes. |
 | Semana 9 | Pendiente | Aplicar + iterar; bitácora de aprendizaje. |
 | Post-v1 | Opcional | Importar vacantes por URL, buscar vacantes en fuentes permitidas y postulación asistida; orden y tags por definir tras `v1.0.0`. |
+| Demo completa | Pendiente | Paridad de la demo del portafolio sobre la 1.6.0 (Fase 5 en `chaggy-dev`); en este repo, siembra enriquecida de la cuenta de entrevista y `/public/stats` acotado por `COUNTER_USER_EMAIL`. Ver «Decisiones tras la auditoría de la demo». |
+| Post-v1 Fase 4 | Pendiente | Cuenta y uso propio: perfil profesional (migración `007`) que alimenta las plantillas, exportación CSV y cambio de contraseña autenticado (no en cuentas demo). |
+| Post-v1 Fase 5 | Opcional | Potencial: versionado de documentos, idempotencia opcional en `POST /applications` y, con proveedor de correo, recuperación de contraseña, verificación de email y notificaciones. |
 
 ---
 
