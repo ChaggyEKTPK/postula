@@ -65,6 +65,14 @@ function isPrivateIpv4(ip: string): boolean {
   );
 }
 
+/** Reconstruye la IPv4 embebida en dos hextetos IPv6 (bits 32-63). */
+function ipv4FromHextets(highHex: string, lowHex: string): string {
+  const high = Number.parseInt(highHex || '0', 16);
+  const low = Number.parseInt(lowHex || '0', 16);
+
+  return [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.');
+}
+
 /** Rangos IPv6 no públicos: loopback, link-local, únicas locales y reservados. */
 function isPrivateIpv6(ip: string): boolean {
   const address = ip.toLowerCase();
@@ -95,8 +103,31 @@ function isPrivateIpv6(ip: string): boolean {
     return isPrivateIpv4(ipv4);
   }
 
-  const firstSegment = address.split(':')[0] ?? '';
+  // IPv4-compatible (`::a.b.c.d`): manda la IPv4 embebida, como en mapped.
+  const compatible = /^::(\d+\.\d+\.\d+\.\d+)$/.exec(address);
+
+  if (compatible) {
+    return isPrivateIpv4(compatible[1]!);
+  }
+
+  const segments = address.split(':');
+  const firstSegment = segments[0] ?? '';
   const first = Number.parseInt(firstSegment || '0', 16);
+
+  // Teredo (2001::/32): tuneliza IPv4; se bloquea el prefijo completo
+  // porque el servidor Teredo embebido puede ser interno.
+  const secondSegment = segments[1] ?? '';
+  const second = Number.parseInt(secondSegment || '0', 16);
+
+  if (first === 0x2001 && second === 0) {
+    return true;
+  }
+
+  // 6to4 (2002::/16): los hextetos 2-3 embeben una IPv4; si esa IPv4 es
+  // privada, la dirección 6to4 apunta en la práctica a la red interna.
+  if (first === 0x2002) {
+    return isPrivateIpv4(ipv4FromHextets(segments[1] ?? '', segments[2] ?? ''));
+  }
 
   return (
     (first >= 0xfe80 && first <= 0xfebf) || // link-local (fe80::/10)
@@ -246,7 +277,15 @@ export async function fetchPublicHtml(
         throw new BadGatewayError('La URL redirige demasiadas veces');
       }
 
-      current = new URL(location, url.href).href;
+      // Un `Location` malformado del sitio importado hace lanzar a
+      // `new URL` un TypeError crudo → 500; se traduce a 502 culpando
+      // al origen, no al cliente que pidió la importación.
+      try {
+        current = new URL(location, url.href).href;
+      } catch {
+        throw new BadGatewayError('La URL redirigió a una dirección inválida');
+      }
+
       continue;
     }
 
@@ -269,21 +308,41 @@ export async function fetchPublicHtml(
     let html = '';
     let bytes = 0;
 
-    for (;;) {
-      const { done, value } = await reader.read();
+    // El timeout de 8 s también salta DURANTE el streaming (slow-drip):
+    // sin este try/catch, el rechazo de `read()` burbujaba crudo → 500.
+    // Se traduce igual que el timeout de la llamada inicial: 502.
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
 
-      if (done) {
-        break;
+        if (done) {
+          break;
+        }
+
+        bytes += value.byteLength;
+
+        if (bytes > MAX_BYTES) {
+          await reader.cancel();
+          throw new UnprocessableError('La página supera los 512 KB');
+        }
+
+        html += decoder.decode(value, { stream: true });
+      }
+    } catch (error) {
+      // El exceso de tamaño ya es un error nuestro (422): no disfrazarlo.
+      if (error instanceof UnprocessableError) {
+        throw error;
       }
 
-      bytes += value.byteLength;
+      const timedOut =
+        error instanceof DOMException &&
+        (error.name === 'TimeoutError' || error.name === 'AbortError');
 
-      if (bytes > MAX_BYTES) {
-        await reader.cancel();
-        throw new UnprocessableError('La página supera los 512 KB');
-      }
-
-      html += decoder.decode(value, { stream: true });
+      throw new BadGatewayError(
+        timedOut
+          ? 'La URL tardó demasiado en responder'
+          : 'No se pudo descargar la URL indicada',
+      );
     }
 
     html += decoder.decode();

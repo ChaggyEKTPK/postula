@@ -80,6 +80,19 @@ export const changePasswordSchema = z.object({
   password_nueva: passwordSchema,
 });
 
+/**
+ * Borrado de cuenta autenticado (`DELETE /me`).
+ *
+ * Exige la contraseña actual además del JWT: un token robado permitiría
+ * leer y exportar los datos, pero no destruir la cuenta sin conocer la
+ * contraseña. Reusa `currentPasswordSchema` (solo presencia y tope de
+ * bcrypt), igual que el login.
+ */
+export const deleteMeSchema = z.object({
+  password: currentPasswordSchema,
+});
+
 export type RegisterInput = z.infer<typeof registerSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;
+export type DeleteMeInput = z.infer<typeof deleteMeSchema>;

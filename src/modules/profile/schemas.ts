@@ -4,10 +4,10 @@ import { emptyToUndefined, httpUrlSchema } from '../../lib/validation.js';
 /**
  * Esquema del perfil profesional (`PUT /me/profile`).
  *
- * Es una edición completa (PUT): los campos omitidos o vacíos se guardan
- * como `null`, igual que en el resto de módulos de la API. Los topes de
- * caracteres espejan los de las plantillas que los consumen, para que un
- * CV generado nunca nazca truncado por la mitad.
+ * Contrato de edición parcial sobre PUT: el campo omitido (o enviado
+ * como "" vía `emptyToUndefined`) se conserva; solo el `null` explícito
+ * borra. Los topes de caracteres espejan los de las plantillas que los
+ * consumen, para que un CV generado nunca nazca truncado por la mitad.
  */
 
 function textField(max: number, message: string) {

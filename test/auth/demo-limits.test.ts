@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { app } from '../../src/app.js';
 import { pool } from '../../src/db/pool.js';
 import { limitDemoWrites } from '../../src/middleware/rate-limit.js';
-import { auth, crearUsuario } from '../helpers.js';
+import { auth, crearUsuario, TEST_PASSWORD } from '../helpers.js';
 
 /**
  * Restricciones de las cuentas demo (@demo.postula.local), vía HTTP.
@@ -96,9 +96,12 @@ describe('topes de filas de la cuenta demo', () => {
 
 describe('DELETE /me en cuentas demo', () => {
   it('responde 403 y la cuenta sigue existiendo', async () => {
+    // Se envía la contraseña correcta: el 403 debe salir por la regla demo,
+    // no por la re-autenticación que DELETE /me ahora exige a todos.
     const response = await request(app)
       .delete('/me')
-      .set(auth(tokenDemo));
+      .set(auth(tokenDemo))
+      .send({ password: TEST_PASSWORD });
 
     expect(response.status).toBe(403);
 

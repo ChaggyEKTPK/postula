@@ -600,6 +600,12 @@ export async function changeApplicationStatus(
  * Escapa un valor para CSV (RFC 4180): si contiene comillas, comas o saltos
  * de línea se entrecomilla y cada comilla interna se duplica. Sin esto, una
  * nota con una coma rompería la fila entera en la planilla.
+ *
+ * Además neutraliza la inyección de fórmulas: si el texto (tras espacios
+ * iniciales) empieza con `=`, `+`, `-`, `@`, `|` o `%`, Excel/Sheets lo
+ * ejecutarían como fórmula al abrir el archivo. Se antepone una comilla
+ * simple, que la planilla muestra como texto literal. Solo aplica a
+ * valores de texto: un número negativo legítimo no es una fórmula.
  */
 function csvEscape(value: string | number | Date | null): string {
   const text =
@@ -608,8 +614,12 @@ function csvEscape(value: string | number | Date | null): string {
       : value === null
         ? ''
         : String(value);
+  const safe =
+    typeof value === 'string' && /^[=+\-@|%]/.test(text.trimStart())
+      ? `'${text}`
+      : text;
 
-  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+  return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 }
 
 /**

@@ -37,6 +37,17 @@ const NAMED_ENTITIES: Record<string, string> = {
   nbsp: ' ',
 };
 
+/**
+ * Convierte un code point a su carácter; fuera del rango Unicode válido
+ * devuelve el carácter de reemplazo (�) en vez de lanzar RangeError,
+ * como haría `String.fromCodePoint` con valores como 1114112.
+ */
+function codePointToString(code: number): string {
+  return code >= 0 && code <= 0x10ffff
+    ? String.fromCodePoint(code)
+    : '�';
+}
+
 /** Decodifica entidades HTML comunes (`&amp;`, `&#233;`, `&#xE9;`, …). */
 function decodeEntities(text: string): string {
   return text.replace(
@@ -44,12 +55,12 @@ function decodeEntities(text: string): string {
     (match, entity: string) => {
       if (entity.startsWith('#x')) {
         const code = Number.parseInt(entity.slice(2), 16);
-        return Number.isNaN(code) ? match : String.fromCodePoint(code);
+        return Number.isNaN(code) ? match : codePointToString(code);
       }
 
       if (entity.startsWith('#')) {
         const code = Number.parseInt(entity.slice(1), 10);
-        return Number.isNaN(code) ? match : String.fromCodePoint(code);
+        return Number.isNaN(code) ? match : codePointToString(code);
       }
 
       return NAMED_ENTITIES[entity.toLowerCase()] ?? match;
@@ -222,6 +233,19 @@ function salaryOf(node: Record<string, unknown>): {
   } else {
     salaryMin = numberFrom(rawValue);
     salaryMax = salaryMin;
+  }
+
+  // Las columnas de salario son `integer` (int32): un JSON-LD con un
+  // valor mayor (p. ej. 99999999999) haría tronar el INSERT con SQLSTATE
+  // 22003 → 500. Se descarta el salario completo si el mínimo no cabe, o
+  // solo el máximo si era el único fuera de rango (null = desconocido).
+  const MAX_INT32 = 2_147_483_647;
+
+  if (salaryMin !== null && salaryMin > MAX_INT32) {
+    salaryMin = null;
+    salaryMax = null;
+  } else if (salaryMax !== null && salaryMax > MAX_INT32) {
+    salaryMax = null;
   }
 
   if (salaryMin !== null && salaryMax !== null && salaryMax < salaryMin) {

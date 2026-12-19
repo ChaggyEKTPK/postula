@@ -37,32 +37,60 @@ export async function getProfile(userId: string): Promise<Profile | null> {
   return result.rows[0] ?? null;
 }
 
+/** Campos editables del perfil: lista fija, única fuente para el SQL. */
+const PROFILE_FIELDS = [
+  'titulo',
+  'resumen',
+  'experiencia',
+  'habilidades',
+  'formacion',
+  'ubicacion',
+  'telefono',
+  'enlace_portafolio',
+] as const;
+
 /**
- * Crea o reemplaza el perfil completo (semántica PUT).
+ * Crea el perfil o actualiza los campos enviados (contrato PUT parcial).
  *
- * Los campos no enviados se guardan como `null`: lo que el cliente manda es
- * el perfil entero, no un parche. El `ON CONFLICT` sobre la clave primaria
- * hace el upsert en una sola consulta.
+ * Omitir un campo (undefined tras Zod; "" también llega así vía
+ * `emptyToUndefined`) CONSERVA el valor guardado: un cliente que manda
+ * solo lo que cambió no pierde el resto del perfil. Enviar `null`
+ * explícito SÍ borra el campo. El `ON CONFLICT` sobre la clave primaria
+ * hace el upsert en una sola consulta, y el `SET` solo incluye las
+ * columnas efectivamente enviadas.
  */
 export async function upsertProfile(
   userId: string,
   input: PutProfileInput,
 ): Promise<Profile> {
+  // Campos presentes en la petición (null explícito cuenta como presente).
+  const provided = PROFILE_FIELDS.filter((field) => input[field] !== undefined);
+
+  // Nada que aplicar y ya hay perfil: se devuelve tal cual, sin tocarlo.
+  if (provided.length === 0) {
+    const existing = await getProfile(userId);
+
+    if (existing) {
+      return existing;
+    }
+    // Sin perfil previo se cae al INSERT con todo null: fila vacía
+    // equivalente a lo que el contrato anterior producía.
+  }
+
+  // Solo las columnas enviadas entran al SET; con la lista fija de arriba
+  // no hay riesgo de inyección (los nombres nunca vienen del cliente).
+  const fieldsToSet = provided.length > 0 ? provided : PROFILE_FIELDS;
+  const setClause = fieldsToSet
+    .map((field) => `${field} = EXCLUDED.${field}`)
+    .join(', ');
+
   const result = await pool.query<Profile>(
     `INSERT INTO profiles (
        user_id, titulo, resumen, experiencia, habilidades, formacion,
        ubicacion, telefono, enlace_portafolio
      )
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-     ON CONFLICT (user_id) DO UPDATE SET
-       titulo = EXCLUDED.titulo,
-       resumen = EXCLUDED.resumen,
-       experiencia = EXCLUDED.experiencia,
-       habilidades = EXCLUDED.habilidades,
-       formacion = EXCLUDED.formacion,
-       ubicacion = EXCLUDED.ubicacion,
-       telefono = EXCLUDED.telefono,
-       enlace_portafolio = EXCLUDED.enlace_portafolio
+     ON CONFLICT (user_id) DO UPDATE SET ${setClause}
      RETURNING ${COLUMNS}`,
     [
       userId,

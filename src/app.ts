@@ -219,6 +219,22 @@ const publicStatsLimiter = rateLimit({
 });
 
 /**
+ * Límite para las rutas de readiness (`/ready` y su alias `/health/ready`).
+ *
+ * A diferencia de `/health`, readiness hace un `SELECT 1` contra el pool
+ * (máx. 10 conexiones): sin límite, martillearlo agota las conexiones y
+ * deja sin base de datos al resto de la API. 30/min por IP es holgado
+ * para los chequeos de la plataforma y corta el abuso.
+ */
+const readinessLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Demasiadas solicitudes. Intenta de nuevo más tarde.' },
+});
+
+/**
  * Liveness: responde mientras el proceso esté vivo.
  *
  * No consulta la base de datos a propósito. Si la BD cae, el proceso sigue
@@ -244,10 +260,10 @@ const readiness: RequestHandler = async (_req, res) => {
   }
 };
 
-app.get('/ready', readiness);
+app.get('/ready', readinessLimiter, readiness);
 // Alias con la convención de Render/kubernetes; `/ready` se mantiene por
 // compatibilidad con lo ya documentado.
-app.get('/health/ready', readiness);
+app.get('/health/ready', readinessLimiter, readiness);
 
 // Rutas de autenticación. El limitador solo aplica a este prefijo.
 app.use('/auth', authLimiter, authRouter);

@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg';
 import { pool } from '../../db/pool.js';
 import { withTransaction } from '../../db/transaction.js';
 import {
@@ -39,6 +40,16 @@ const VERSION_COLUMNS = `id, document_id, titulo, contenido, created_at`;
 
 /** Largo máximo del extracto de la vacante que entra en la carta. */
 const EXCERPT_MAX = 1200;
+
+/**
+ * Snapshots retenidas por documento.
+ *
+ * Cada edición guarda una copia completa del contenido anterior (hasta
+ * 20_000 caracteres); sin tope, editar en bucle llenaría la base de datos.
+ * Se conservan las 10 más recientes: suficiente para deshacer errores
+ * recientes sin acumular historial infinito.
+ */
+const MAX_DOCUMENT_VERSIONS_RETAINED = 10;
 
 export type Document = {
   id: string;
@@ -90,6 +101,12 @@ function salaryText(datos: TemplateData): string {
 
   if (datos.salario_min !== null) {
     return `desde ${datos.salario_min} ${datos.moneda}`;
+  }
+
+  // Solo hay máximo guardado: se muestra como techo en vez de perder el
+  // dato diciendo «a convenir».
+  if (datos.salario_max !== null) {
+    return `hasta ${datos.salario_max} ${datos.moneda}`;
   }
 
   return 'a convenir';
@@ -362,6 +379,29 @@ export async function createDocument(
 }
 
 /**
+ * Borra las snapshots más viejas del documento, dejando solo las
+ * `MAX_DOCUMENT_VERSIONS_RETAINED` más recientes. Se llama dentro de la
+ * misma transacción que crea la snapshot nueva, para que la poda nunca
+ * quede a medias si la edición falla.
+ */
+async function pruneOldDocumentVersions(
+  client: PoolClient,
+  documentId: string,
+): Promise<void> {
+  await client.query(
+    `DELETE FROM application_document_versions
+     WHERE document_id = $1
+       AND id NOT IN (
+         SELECT id FROM application_document_versions
+         WHERE document_id = $1
+         ORDER BY created_at DESC, id DESC
+         LIMIT $2
+       )`,
+    [documentId, MAX_DOCUMENT_VERSIONS_RETAINED],
+  );
+}
+
+/**
  * Actualiza título y/o contenido de un documento, guardando antes la
  * versión anterior como snapshot.
  *
@@ -412,6 +452,7 @@ export async function updateDocument(
        VALUES ($1, $2, $3)`,
       [current.id, current.titulo, current.contenido],
     );
+    await pruneOldDocumentVersions(client, current.id);
 
     const updated = await client.query<Document>(
       `UPDATE application_documents
@@ -542,6 +583,7 @@ export async function restoreDocumentVersion(
        VALUES ($1, $2, $3)`,
       [current.id, current.titulo, current.contenido],
     );
+    await pruneOldDocumentVersions(client, current.id);
 
     const restored = await client.query<Document>(
       `UPDATE application_documents

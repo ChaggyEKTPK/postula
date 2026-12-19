@@ -48,21 +48,34 @@ export const requireAuth: RequestHandler = async (req, _res, next) => {
   }
 
   let userId: string;
+  let tokenVersion: number | undefined;
 
   try {
-    userId = verifyToken(token).sub;
+    const payload = verifyToken(token);
+    userId = payload.sub;
+    // Versión de token con la que se emitió: si la contraseña cambió
+    // después, la versión guardada ya será mayor y se rechaza abajo.
+    tokenVersion = payload.tv;
   } catch {
     // No se distingue entre token malformado y expirado: al cliente no le sirve
     // esa diferencia y evita dar pistas.
     throw new UnauthorizedError('Token inválido o expirado');
   }
 
-  const user = await pool.query<{ email: string }>(
-    'SELECT email FROM users WHERE id = $1',
+  const user = await pool.query<{ email: string; token_version: number }>(
+    'SELECT email, token_version FROM users WHERE id = $1',
     [userId],
   );
 
   const existing = user.rows[0];
+
+  if (existing && tokenVersion !== existing.token_version) {
+    // El token es anterior al último cambio de contraseña (o no trae
+    // versión, por ser previo a la migración 010): la sesión ya no
+    // representa la contraseña vigente, así que se descarta igual que
+    // una expirada. Ojo: `undefined !== 0` también entra aquí a propósito.
+    throw new UnauthorizedError('Token inválido o expirado');
+  }
 
   if (!existing) {
     // Igual que en `getUserById`: para el cliente es una sesión que debe

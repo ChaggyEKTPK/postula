@@ -4,7 +4,12 @@ import { ConflictError, ForbiddenError, UnauthorizedError } from '../../lib/erro
 import { signToken } from '../../lib/jwt.js';
 import { hashPassword, verifyPassword } from '../../lib/password.js';
 import { isUniqueViolation } from '../../lib/pg-errors.js';
-import type { ChangePasswordInput, LoginInput, RegisterInput } from './schemas.js';
+import type {
+  ChangePasswordInput,
+  DeleteMeInput,
+  LoginInput,
+  RegisterInput,
+} from './schemas.js';
 
 /**
  * Capa de negocio de autenticación.
@@ -22,9 +27,10 @@ export type PublicUser = {
   created_at: Date;
 };
 
-/** Uso interno: añade el hash solo para comparar en el login. */
+/** Uso interno: añade el hash y la versión de token solo para el login. */
 type UserWithPassword = PublicUser & {
   password_hash: string;
+  token_version: number;
 };
 
 /**
@@ -87,7 +93,7 @@ export async function loginUser(
 ): Promise<{ token: string; user: PublicUser }> {
   const email = input.email.trim().toLowerCase();
   const result = await pool.query<UserWithPassword>(
-    `SELECT id, email, nombre, password_hash, created_at
+    `SELECT id, email, nombre, password_hash, token_version, created_at
      FROM users
      WHERE email = $1`,
     [email],
@@ -102,7 +108,9 @@ export async function loginUser(
   }
 
   return {
-    token: signToken(user.id),
+    // El token nace con la versión vigente: quedará invalidado cuando un
+    // cambio de contraseña la incremente (ver `changePassword`).
+    token: signToken(user.id, user.token_version),
     user: {
       id: user.id,
       email: user.email,
@@ -119,10 +127,34 @@ export async function loginUser(
  * `application_events` usan `ON DELETE CASCADE`, así que un solo `DELETE`
  * limpia el usuario completo dentro de la transacción implícita de Postgres.
  *
- * No se pide la contraseña: el JWT ya identifica al dueño. Si la cuenta ya no
+ * Además del JWT se exige la contraseña actual: un token robado permite
+ * leer los datos, pero no debe bastar para destruir la cuenta. Las cuentas
+ * demo responden 403 (también lo comprueba la ruta; se repite aquí para
+ * que ningún llamador futuro se salte el bloqueo). Si la cuenta ya no
  * existe, se responde 401 para que el cliente descarte la sesión.
  */
-export async function deleteUser(id: string): Promise<void> {
+export async function deleteUser(id: string, input: DeleteMeInput): Promise<void> {
+  const existing = await pool.query<{ email: string; password_hash: string }>(
+    'SELECT email, password_hash FROM users WHERE id = $1',
+    [id],
+  );
+
+  const user = existing.rows[0];
+
+  if (!user) {
+    throw new UnauthorizedError('Sesión inválida');
+  }
+
+  if (isDemoEmail(user.email)) {
+    throw new ForbiddenError('Las cuentas demo no pueden eliminarse por la API');
+  }
+
+  const matches = await verifyPassword(input.password, user.password_hash);
+
+  if (!matches) {
+    throw new UnauthorizedError('Contraseña incorrecta');
+  }
+
   const result = await pool.query('DELETE FROM users WHERE id = $1', [id]);
 
   if (result.rowCount === 0) {
@@ -140,9 +172,10 @@ export async function deleteUser(id: string): Promise<void> {
  * cambiada a mitad de entrevista. La comprobación va en el servicio (no
  * solo en la ruta) para que ningún llamador futuro se la salte.
  *
- * Los JWT ya emitidos siguen siendo válidos hasta expirar (7 días): no hay
- * revocación de sesiones en esta API, así que el cliente debe volver a
- * iniciar sesión con la contraseña nueva si quiere un token fresco.
+ * Al guardar la nueva contraseña también se incrementa `token_version`:
+ * los JWT ya emitidos llevan la versión anterior en su claim `tv` y
+ * `requireAuth` los rechazará (401) desde este momento, así que un token
+ * robado deja de servir en cuanto la víctima rota su contraseña.
  */
 export async function changePassword(
   id: string,
@@ -173,10 +206,13 @@ export async function changePassword(
 
   const passwordHash = await hashPassword(input.password_nueva);
 
-  await pool.query('UPDATE users SET password_hash = $1 WHERE id = $2', [
-    passwordHash,
-    id,
-  ]);
+  // El incremento de versión va en el mismo UPDATE que el hash: ambos
+  // cambios son atómicos, sin ventana en la que la contraseña nueva
+  // conviva con tokens de la anterior.
+  await pool.query(
+    'UPDATE users SET password_hash = $1, token_version = token_version + 1 WHERE id = $2',
+    [passwordHash, id],
+  );
 }
 
 /**

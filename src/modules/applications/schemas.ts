@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  emptyToNull,
   fechaCalendarioSchema,
   httpUrlSchema,
 } from '../../lib/validation.js';
@@ -64,14 +65,21 @@ const camposBase = {
     .min(1, 'El puesto es obligatorio')
     .max(200, 'El puesto no puede superar 200 caracteres'),
   url: urlSchema,
-  modalidad: modalidadSchema.nullish(),
-  ubicacion: z.string().trim().max(200).nullish(),
+  // En los campos anulables, "" de un formulario significa "limpiar":
+  // `emptyToNull` lo convierte en null para que el PATCH borre el valor
+  // en vez de guardar la cadena vacía (empresa/puesto quedan fuera a
+  // propósito: son obligatorios y "" debe seguir siendo un 400).
+  modalidad: z.preprocess(emptyToNull, modalidadSchema.nullish()),
+  ubicacion: z.preprocess(
+    emptyToNull,
+    z.string().trim().max(200).nullish(),
+  ),
   salario_min: salarioSchema,
   salario_max: salarioSchema,
   moneda: monedaSchema,
-  fuente: z.string().trim().max(100).nullish(),
-  notas: z.string().trim().max(5000).nullish(),
-  aplicado_en: fechaCalendarioSchema.nullish(),
+  fuente: z.preprocess(emptyToNull, z.string().trim().max(100).nullish()),
+  notas: z.preprocess(emptyToNull, z.string().trim().max(5000).nullish()),
+  aplicado_en: z.preprocess(emptyToNull, fechaCalendarioSchema.nullish()),
 };
 
 /** Regla que la base también aplica: el rango debe tener sentido. */

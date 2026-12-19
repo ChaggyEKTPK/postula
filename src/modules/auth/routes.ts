@@ -6,9 +6,11 @@ import { limitDemoWrites, limitWrites } from '../../middleware/rate-limit.js';
 import { validateBody } from '../../middleware/validate.js';
 import {
   changePasswordSchema,
+  deleteMeSchema,
   loginSchema,
   registerSchema,
   type ChangePasswordInput,
+  type DeleteMeInput,
   type LoginInput,
   type RegisterInput,
 } from './schemas.js';
@@ -76,16 +78,18 @@ meRouter.post(
   },
 );
 
-// DELETE /me -> 204. Borra la cuenta y sus datos en cascada.
-// Las cuentas demo no pueden borrarse por API (403): la de entrevista la
-// retira el dueño con `db:demo-interview:delete`, y las efímeras caducan
-// con la limpieza diaria. Así nadie destruye la cuenta compartida a mitad
-// de una prueba.
+// DELETE /me -> 204. Borra la cuenta y sus datos en cascada, previa
+// verificación de la contraseña actual (un JWT robado no basta para
+// destruir la cuenta). Las cuentas demo no pueden borrarse por API (403):
+// la de entrevista la retira el dueño con `db:demo-interview:delete`, y
+// las efímeras caducan con la limpieza diaria. Así nadie destruye la
+// cuenta compartida a mitad de una prueba.
 meRouter.delete(
   '/me',
   requireAuth,
   limitWrites,
   limitDemoWrites,
+  validateBody(deleteMeSchema),
   async (req, res) => {
     if (isDemoEmail(req.user?.email)) {
       throw new ForbiddenError(
@@ -93,7 +97,7 @@ meRouter.delete(
       );
     }
 
-    await deleteUser(getAuthenticatedUserId(req));
+    await deleteUser(getAuthenticatedUserId(req), req.body as DeleteMeInput);
     res.status(204).end();
   },
 );

@@ -30,7 +30,9 @@ import { parseJobPosting } from './parse.js';
  * tabla) y cualquier id ajeno responde 404, igual que si no existiera.
  */
 
-const COLUMNS = `id, user_id, url, final_url, title, company, location,
+// `user_id` se excluye a propósito, igual que en applications: es el id
+// interno del dueño y no aporta nada al cliente (ya va autenticado).
+const COLUMNS = `id, url, final_url, title, company, location,
   modality, employment_type, description, salary_min, salary_max, currency,
   posted_at, origin, converted_at, created_at, updated_at`;
 
@@ -50,7 +52,6 @@ function hostnameOf(url: string): string {
 
 export type JobPosting = {
   id: string;
-  user_id: string;
   url: string;
   final_url: string | null;
   title: string;

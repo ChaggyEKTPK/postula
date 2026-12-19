@@ -5,7 +5,7 @@ import { signToken, verifyToken } from '../../src/lib/jwt.js';
 
 describe('jwt', () => {
   it('firma y verifica un token con el mismo usuario', () => {
-    const token = signToken('4f8f8f8f-0000-4000-8000-000000000000');
+    const token = signToken('4f8f8f8f-0000-4000-8000-000000000000', 0);
 
     expect(verifyToken(token).sub).toBe('4f8f8f8f-0000-4000-8000-000000000000');
   });

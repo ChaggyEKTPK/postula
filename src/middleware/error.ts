@@ -1,5 +1,9 @@
 import type { ErrorRequestHandler } from 'express';
 import { AppError } from '../lib/errors.js';
+import {
+  isForeignKeyViolation,
+  isNumericValueOutOfRange,
+} from '../lib/pg-errors.js';
 
 /**
  * Errores con `status` numérico que genera `express.json()` / body-parser:
@@ -32,6 +36,8 @@ function isHttpClientError(error: unknown): error is HttpError {
  *   al manejador por defecto de Express cerrando la conexión.
  * - Los `AppError` conservan su mensaje y su código.
  * - Los errores 4xx de body-parser se traducen a JSON legible.
+ * - Los errores de PostgreSQL del cliente (FK 23503 → 409, valor fuera de
+ *   rango 22003 → 422) se responden en 4xx sin filtrar el detalle.
  * - Todo lo demás es 500 y se registra en el servidor, sin filtrar detalles al
  *   cliente (podrían incluir rutas, SQL o datos internos).
  */
@@ -57,6 +63,23 @@ export const errorHandler: ErrorRequestHandler = (
   if (isHttpClientError(error)) {
     res.status(error.status).json({
       error: error.status === 400 ? 'JSON inválido' : 'Solicitud inválida',
+    });
+    return;
+  }
+
+  // Errores de PostgreSQL atribuibles al cliente: el registro relacionado
+  // ya no existe (FK) o un valor no cabe en su columna. Son 4xx, no 500, y
+  // el mensaje es genérico para no filtrar nombres de restricciones/tablas.
+  if (isForeignKeyViolation(error)) {
+    res.status(409).json({
+      error: 'El recurso relacionado ya no existe o fue modificado',
+    });
+    return;
+  }
+
+  if (isNumericValueOutOfRange(error)) {
+    res.status(422).json({
+      error: 'Un valor enviado está fuera del rango permitido',
     });
     return;
   }

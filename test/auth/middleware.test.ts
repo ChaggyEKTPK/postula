@@ -43,7 +43,8 @@ afterAll(async () => {
 
 describe('requireAuth', () => {
   it('deja pasar un token válido y expone el usuario', async () => {
-    const token = signToken(userId);
+    // Versión 0: la del usuario recién creado (DEFAULT de la migración 010).
+    const token = signToken(userId, 0);
 
     const response = await request(app)
       .get('/protegida')
@@ -79,7 +80,7 @@ describe('requireAuth', () => {
 
   it('responde 401 si el `sub` no es un UUID', async () => {
     // `signToken` es interno y no valida; la frontera es `verifyToken`.
-    const token = signToken('usuario-de-prueba');
+    const token = signToken('usuario-de-prueba', 0);
 
     const response = await request(app)
       .get('/protegida')
@@ -90,7 +91,7 @@ describe('requireAuth', () => {
   });
 
   it('responde 401 si el usuario del token ya no existe', async () => {
-    const token = signToken(randomUUID());
+    const token = signToken(randomUUID(), 0);
 
     const response = await request(app)
       .get('/protegida')

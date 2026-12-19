@@ -198,9 +198,11 @@ describe('DELETE /me', () => {
 
     expect(contact.status).toBe(201);
 
+    // DELETE /me exige re-autenticación: además del JWT va la contraseña.
     const deleted = await request(app)
       .delete('/me')
-      .set('Authorization', `Bearer ${token}`);
+      .set('Authorization', `Bearer ${token}`)
+      .send({ password });
 
     expect(deleted.status).toBe(204);
     expect(deleted.text).toBe('');

@@ -8,7 +8,10 @@ import { auth, crearUsuario } from '../helpers.js';
  * Tests del perfil profesional (`/me/profile`).
  *
  * Sin perfil la lectura devuelve `{ profile: null }` (estado normal, no
- * error); el PUT crea o reemplaza completo (los omitidos quedan en null).
+ * error); el PUT crea el perfil y luego actualiza solo los campos
+ * enviados: lo omitido se conserva y solo el `null` explícito borra
+ * (contrato cambiado a propósito: antes lo omitido quedaba en null y un
+ * envío parcial borraba el resto del perfil en silencio).
  */
 
 const sufijo = Date.now();
@@ -73,16 +76,30 @@ describe('/me/profile', () => {
     );
   });
 
-  it('otro PUT reemplaza completo: lo omitido queda en null', async () => {
-    const reemplazado = await request(app)
+  it('otro PUT parcial conserva lo omitido y el null explícito borra', async () => {
+    // Contrato nuevo (antes: "reemplaza completo"): un PUT con solo
+    // `titulo` no debe borrar resumen/experiencia guardados.
+    const parcial = await request(app)
       .put('/me/profile')
       .set(auth(tokenA))
       .send({ titulo: 'Backend Senior' });
 
-    expect(reemplazado.status).toBe(200);
-    expect(reemplazado.body.profile.titulo).toBe('Backend Senior');
-    expect(reemplazado.body.profile.resumen).toBeNull();
-    expect(reemplazado.body.profile.experiencia).toBeNull();
+    expect(parcial.status).toBe(200);
+    expect(parcial.body.profile.titulo).toBe('Backend Senior');
+    expect(parcial.body.profile.resumen).toBe('APIs con Node y PostgreSQL.');
+    expect(parcial.body.profile.experiencia).toContain(
+      'servicios financieros',
+    );
+
+    // Para borrar un campo hay que decirlo explícitamente con null.
+    const borrado = await request(app)
+      .put('/me/profile')
+      .set(auth(tokenA))
+      .send({ resumen: null });
+
+    expect(borrado.status).toBe(200);
+    expect(borrado.body.profile.resumen).toBeNull();
+    expect(borrado.body.profile.titulo).toBe('Backend Senior');
   });
 
   it('el perfil de otro usuario no se ve ni se pisa', async () => {

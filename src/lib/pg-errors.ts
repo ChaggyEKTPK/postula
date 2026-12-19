@@ -30,6 +30,26 @@ export function isUniqueViolation(error: unknown): boolean {
 }
 
 /**
+ * 23503: violación de llave foránea (el registro padre ya no existe).
+ *
+ * Escenario típico: la postulación se borró en otra pestaña entre el
+ * chequeo de ownership y el INSERT del registro hijo. Es un conflicto
+ * del estado actual, no un fallo del servidor: el manejador central lo
+ * responde como 409 sin filtrar el detalle de la restricción.
+ */
+export function isForeignKeyViolation(error: unknown): boolean {
+  return isPgError(error) && error.code === '23503';
+}
+
+/**
+ * 22003: un valor numérico no cabe en la columna (p. ej. un entero fuera
+ * del rango int32). También es un error del cliente (422), no un 500.
+ */
+export function isNumericValueOutOfRange(error: unknown): boolean {
+  return isPgError(error) && error.code === '22003';
+}
+
+/**
  * Traduce una violación de `CHECK` (23514) a 400 y relanza cualquier otro
  * error. Normalmente Zod ya evita estos casos, pero un PATCH parcial puede
  * combinar un valor nuevo con otro ya guardado y romper la restricción.

@@ -45,7 +45,7 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - Pool de conexiones a PostgreSQL con `pg`.
 - **Capa de autenticación**: hash con bcrypt (coste 12), firma/verificación JWT (HS256, 7 días), esquemas Zod de registro/login, servicio de registro/login/perfil y middlewares de validación, autenticación y errores. `requireAuth` comprueba además que la cuenta siga existiendo, así que el token de una cuenta borrada recibe `401` en todas las rutas protegidas.
 - **Endpoints HTTP de auth**: `POST /auth/register`, `POST /auth/login`, `GET /me` y `DELETE /me`.
-- **Borrado de cuenta**: `DELETE /me` elimina el usuario y, en cascada, sus postulaciones, contactos, entrevistas e historial de estados.
+- **Borrado de cuenta**: `DELETE /me` exige la contraseña actual en el cuerpo y elimina el usuario y, en cascada, sus postulaciones, contactos, entrevistas e historial de estados.
 - `src/app.ts` separado de `src/server.ts`, con `express.json()`, ruta 404 y manejador central de errores.
 - Helmet, `x-powered-by` desactivado, `trust proxy` y rate limiting en `/auth` (20 intentos por IP cada 15 minutos).
 - `GET /ready` (y su alias `/health/ready`) para comprobar la conexión a PostgreSQL.
@@ -69,9 +69,9 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **Historial paginado**: `GET /applications/:id/events`; el detalle incluye como máximo los 100 eventos más recientes.
 - **Vacantes importadas por URL** (`POST /job-postings/import-url`, post-v1 Fase 1): descarga anti-SSRF (solo http/https sin credenciales, DNS público obligatorio, redirects revalidados, timeout de 8 s y tope de 512 KB), extracción JSON-LD/OpenGraph y borrador persistido con reimportación idempotente. Listado paginado con filtros (`q`, `empresa`, `modalidad`, `ubicacion`, `desde`, `hasta`) y detalle por id. La Fase 2 (`1.5.0`) suma la conversión a postulación enlazada (`POST /job-postings/:id/applications`): copia los campos, usa el host como empresa de respaldo, guarda la URL final de la vacante y no duplica al convertir dos veces (`201` la primera, `200` después). Las cuentas demo topan en 20 borradores.
 - **Postulación asistida** (Fase 3, `1.6.0`): documentos por postulación (`cv`/`carta`/`otro`) con plantillas deterministas generadas en el servidor desde los datos guardados —sin IA— y editables, más checklist de pasos marcables con orden propio. Ownership en dos niveles; topes demo de 5 documentos y 20 pasos por postulación. Nunca envía solicitudes ni guarda credenciales de portales.
-- **Perfil profesional** (`GET`/`PUT /me/profile`, Fase 4): datos estables de la persona (titular, resumen, experiencia, habilidades, formación, ubicación, teléfono y portafolio) que alimentan las plantillas de CV/carta en vez de los marcadores. Sin perfil, el GET devuelve `{ profile: null }`.
+- **Perfil profesional** (`GET`/`PUT /me/profile`, Fase 4): datos estables de la persona (titular, resumen, experiencia, habilidades, formación, ubicación, teléfono y portafolio) que alimentan las plantillas de CV/carta en vez de los marcadores. Sin perfil, el GET devuelve `{ profile: null }`. En el `PUT`, lo omitido se conserva y `null` borra el campo.
 - **Exportación CSV** (`GET /applications/export.csv`): descarga todas las postulaciones propias en CSV RFC 4180, orden cronológico, con escape correcto de comillas, comas y saltos de línea.
-- **Cambio de contraseña autenticado** (`POST /me/password`): exige la contraseña actual; en cuentas demo responde `403` para proteger la cuenta compartida de entrevistas. Los JWT ya emitidos siguen válidos hasta expirar.
+- **Cambio de contraseña autenticado** (`POST /me/password`): exige la contraseña actual; en cuentas demo responde `403` para proteger la cuenta compartida de entrevistas. Al cambiarla, los JWT ya emitidos quedan invalidados y hay que iniciar sesión de nuevo.
 - **Versionado de documentos e idempotencia opcional** (Fase 5 «potencial», `1.8.0`): cada edición de un documento guarda la versión anterior (historial paginado y restore reversible), y `POST /applications` acepta la cabecera `Idempotency-Key` para que un reintento no duplique la postulación (`201` la primera vez, `200` al repetir; `409` si la llave se reusa con otro cuerpo). Sin cabecera, el alta se comporta como siempre.
 - **Estadísticas**: resumen por estado y modalidad, tasas de conversión, entrevistas, contactos, serie de 6 meses y tiempo medio hasta aplicar. Incluye el contador público `GET /public/counter` para la home del portafolio (total global o solo de `COUNTER_USER_EMAIL` si está configurado; nunca expone correos).
 - **Documentación OpenAPI 3.1** en `docs/openapi.yaml`, Swagger UI en `/docs` y especificación descargable en `/openapi.json`.
@@ -80,8 +80,8 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 - **Cuenta demo de entrevistas** (`npm run db:demo-interview`): la genera el dueño solo en producción, con topes de uso (20 postulaciones, 10 contactos/entrevistas por postulación, 50 escrituras cada 15 minutos) y borrado posterior a la entrevista; no existe endpoint para crearla.
 - **CORS con allowlist** configurable por `CORS_ORIGINS`, preflight con caché y `X-Request-Id` expuesto al frontend.
 - **Logs JSON con `pino`**, id de correlación por petición, redacción de credenciales, URL sin query string y errores sin campos internos de PostgreSQL.
-- **Rate limit** de `/auth` (20 intentos por IP cada 15 minutos), `/public/stats` (60 peticiones por IP cada minuto) y escrituras autenticadas (200 por usuario cada 15 minutos; 50 en cuentas demo).
-- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, vacantes importadas, documentos, checklist, perfil, exportación CSV, documentación, seed, limpieza demo, cuenta demo de entrevistas, CORS, logging y rate limit con Vitest y Supertest (225 tests).
+- **Rate limit** de `/auth` (20 intentos por IP cada 15 minutos), `/public/stats` (60 peticiones por IP cada minuto), `/ready` y `/health/ready` (30 por IP cada minuto, porque hacen `SELECT 1` contra el pool) y escrituras autenticadas (200 por usuario cada 15 minutos; 50 en cuentas demo).
+- Tests de auth, postulaciones, contactos, entrevistas, estadísticas, vacantes importadas, documentos, checklist, perfil, exportación CSV, documentación, seed, limpieza demo, cuenta demo de entrevistas, CORS, logging y rate limit con Vitest y Supertest (243 tests, incluidos los 18 de regresión de la auditoría en `test/audit/`).
 - Scripts de desarrollo, compilación, ejecución y verificación de tipos.
 
 ### Todavía no implementado
@@ -92,15 +92,14 @@ El objetivo es contar con una herramienta personal para organizar la búsqueda d
 
 Decidido, no olvidado:
 
-- **Gestión de contraseña**: cambiarla o recuperarla; la recuperación por email necesita un proveedor de correo.
+- **Recuperación de contraseña** por email: cambiarla con la actual sí está implementado (`POST /me/password`); recuperarla sin sesión necesita un proveedor de correo.
 - **Verificación de email**; también requiere proveedor de correo.
-- **Refresh tokens** y revocación de sesiones: el JWT dura 7 días y no guarda estado.
+- **Refresh tokens**: no hay; el JWT dura 7 días. Sí hay revocación básica: cambiar la contraseña incrementa la versión de token guardada e invalida los JWT anteriores (migración `010`).
 - **Retención de cuentas normales inactivas**: solo caducan las cuentas demo (`@demo.postula.local`) vía GitHub Actions; una cuenta común solo se borra con `DELETE /me`.
-- **Notificaciones** (email o push) y **exportación CSV**.
+- **Notificaciones** (email o push).
 - **Reglas de transición de estado**: hoy cualquier estado puede pasar a cualquier otro.
-- **Idempotencia** en `POST /applications`; la UI debe deshabilitar el botón al enviar.
 
-La v1.1 y la demo pública ya existen (la API va en la 1.6.0); estos puntos se revisarán cuando se planifique una fase posterior, como la generación de borradores con IA o la verificación de email con un proveedor de correo.
+La v1.1 y la demo pública ya existen; estos puntos se revisarán cuando se planifique una fase posterior, como la generación de borradores con IA o la verificación de email con un proveedor de correo.
 
 ### Decisiones tras la auditoría de la demo (13 dic 2026)
 
@@ -771,7 +770,7 @@ curl -X POST http://localhost:3000/applications/<id>/checklist \
   -d '{"texto":"Enviar segunda carta de seguimiento"}'
 ```
 
-Al crear un documento solo se pide `tipo` (`cv`, `carta` u `otro`): sin `contenido`, el servidor rellena una plantilla determinista con empresa, puesto, modalidad, ubicación, salario y notas de la postulación —y la descripción de la vacante si nació de una importación—. Si completaste tu perfil profesional (`PUT /me/profile`), la plantilla toma de ahí titular, resumen, experiencia, habilidades y formación; lo que falte queda como marcador `[Completa: …]`. No hay IA ni experiencia inventada: lo personal queda como marcador (`[Completa: …]`) para rellenar al editar. Enviar `contenido` pisa la plantilla; `tipo` no se edita después (para otro tipo se crea otro documento). Las cuentas demo topan en 5 documentos por postulación (`403` al superarlos). Cada edición que cambia título o contenido guarda primero la versión anterior: se consulta el historial en `GET .../documents/:documentId/versions` y se restaura con `POST .../versions/:versionId/restore` (la restauración también deja snapshot de lo que reemplaza, así que es reversible).
+Al crear un documento solo se pide `tipo` (`cv`, `carta` u `otro`): sin `contenido`, el servidor rellena una plantilla determinista con empresa, puesto, modalidad, ubicación, salario y notas de la postulación —y la descripción de la vacante si nació de una importación—. Si completaste tu perfil profesional (`PUT /me/profile`), la plantilla toma de ahí titular, resumen, experiencia, habilidades y formación; lo que falte queda como marcador `[Completa: …]`. No hay IA ni experiencia inventada: lo personal queda como marcador (`[Completa: …]`) para rellenar al editar. Enviar `contenido` pisa la plantilla; `tipo` no se edita después (para otro tipo se crea otro documento). Las cuentas demo topan en 5 documentos por postulación (`403` al superarlos). Cada edición que cambia título o contenido guarda primero la versión anterior: se consulta el historial en `GET .../documents/:documentId/versions` y se restaura con `POST .../versions/:versionId/restore` (la restauración también deja snapshot de lo que reemplaza, así que es reversible). Se conservan las 10 snapshots más recientes por documento; las más viejas se podan en la misma transacción.
 
 El checklist guarda pasos cortos y marcables (`completado`), ordenados por `orden` (sin `orden` explícito, el paso nuevo va al final). Las cuentas demo topan en 20 pasos por postulación. Ninguna de las dos rutas envía nada a portales: la persona revisa, edita y envía por su cuenta.
 
@@ -945,7 +944,7 @@ Render inyecta `PORT` automáticamente. La aplicación escucha en `0.0.0.0` para
 
 `CORS_ORIGINS` está configurado con el origen público definitivo, `https://chaggy-dev.pages.dev`: la demo vive en `/proyectos/postula/demo/` de ese sitio y no se usará dominio propio. Las peticiones sin `Origin` (curl, health checks) se permiten igual; `http://localhost:4321` solo aplica en desarrollo.
 
-El deploy publica en `/openapi.json` la versión de `package.json` (hoy `1.8.0`, ya desplegada en Render). El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me`, la `1.2.0` paginación de subrecursos y eventos, rate limit de escrituras, limpieza demo y la cuenta demo de entrevistas con topes, la `1.3.0` el contador público `/public/counter`, la `1.4.0` la importación de vacantes por URL (post-v1, Fase 1), la `1.5.0` su búsqueda con filtros y conversión a postulación (Fase 2), la `1.6.0` la postulación asistida (documentos y checklist, Fase 3), la `1.6.1` el acotamiento de `/public/stats` a `COUNTER_USER_EMAIL` con la cuenta demo enriquecida, la `1.7.0` el perfil profesional, la exportación CSV y el cambio de contraseña (Fase 4) y la `1.8.0` el versionado de documentos y la idempotencia opcional. Cada push a `main` redespliega automáticamente en Render, y las migraciones `004`–`009` ya están aplicadas en Neon (verificado el 13 de diciembre de 2026); en despliegues futuros deben aplicarse con la conexión directa antes de estrenar rutas nuevas.
+El deploy publica en `/openapi.json` la versión de `package.json` (hoy `1.8.0`, ya desplegada en Render). El tag `v1.0.0` corresponde al primer cierre; la `1.1.0` añadió `DELETE /me`, la `1.2.0` paginación de subrecursos y eventos, rate limit de escrituras, limpieza demo y la cuenta demo de entrevistas con topes, la `1.3.0` el contador público `/public/counter`, la `1.4.0` la importación de vacantes por URL (post-v1, Fase 1), la `1.5.0` su búsqueda con filtros y conversión a postulación (Fase 2), la `1.6.0` la postulación asistida (documentos y checklist, Fase 3), la `1.6.1` el acotamiento de `/public/stats` a `COUNTER_USER_EMAIL` con la cuenta demo enriquecida, la `1.7.0` el perfil profesional, la exportación CSV y el cambio de contraseña (Fase 4) y la `1.8.0` el versionado de documentos y la idempotencia opcional. Cada push a `main` redespliega automáticamente en Render, y las migraciones `004`–`009` ya están aplicadas en Neon (verificado el 13 de diciembre de 2026); la `010` (versión de token) debe aplicarse con la conexión directa en el próximo despliegue —al estrenarla, los JWT emitidos antes dejan de ser válidos y cada persona iniciará sesión una vez más—. En despliegues futuros deben aplicarse con la conexión directa antes de estrenar rutas nuevas.
 
 ### Neon
 
@@ -983,10 +982,10 @@ DATABASE_URL="postgresql://...@ep-xxx.../neondb?sslmode=require" \
 | `POST` | `/auth/register` | Registrar un usuario. |
 | `POST` | `/auth/login` | Iniciar sesión y obtener un JWT. |
 | `GET` | `/me` | Obtener el perfil del usuario autenticado. |
-| `DELETE` | `/me` | Eliminar la cuenta y todos sus datos en cascada. |
+| `DELETE` | `/me` | Eliminar la cuenta y todos sus datos en cascada (exige la contraseña actual en el cuerpo). |
 | `POST` | `/me/password` | Cambiar la contraseña con la actual (403 en cuentas demo). |
 | `GET` | `/me/profile` | Perfil profesional del usuario (`null` si aún no existe). |
-| `PUT` | `/me/profile` | Crear o reemplazar el perfil profesional completo. |
+| `PUT` | `/me/profile` | Crear o actualizar el perfil profesional: lo omitido se conserva y `null` borra el campo. |
 | `GET` | `/applications` | Listar postulaciones con filtros y paginación. |
 | `POST` | `/applications` | Crear una postulación y su evento inicial (acepta `Idempotency-Key` opcional). |
 | `GET` | `/applications/export.csv` | Descargar las postulaciones propias en CSV. |
@@ -1081,11 +1080,12 @@ La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará d
 - `.env` está ignorado por Git; solo se versiona `.env.example` con valores de ejemplo.
 - Los secretos locales y los de producción son distintos.
 - Las contraseñas se guardan con **bcrypt** (`bcryptjs`, coste 12), nunca en texto plano. La contraseña original nunca se devuelve en las respuestas.
-- La autenticación usa **JWT HS256** firmado con `JWT_SECRET`, con expiración de 7 días. El payload solo contiene el `sub` (UUID del usuario), no datos sensibles.
+- La autenticación usa **JWT HS256** firmado con `JWT_SECRET`, con expiración de 7 días. El payload contiene el `sub` (UUID del usuario) y la versión de token (`tv`), no datos sensibles.
 - El login responde con el mismo error para correo inexistente y contraseña incorrecta, para no revelar qué cuentas existen.
-- `DELETE /me` borra la cuenta y, por las claves foráneas en cascada, sus postulaciones, contactos, entrevistas e historial. El JWT deja de ser útil aunque no haya expirado.
-- El cambio de contraseña (`POST /me/password`) exige la contraseña actual y responde `403` en cuentas demo, para proteger la cuenta compartida de entrevistas; los JWT ya emitidos siguen válidos hasta expirar (no hay revocación de sesiones).
-- La idempotencia guarda solo el sha256 del cuerpo (nunca el cuerpo) junto a la llave; las versiones de documentos conservan el texto anterior de los documentos propios del usuario.
+- `DELETE /me` exige la contraseña actual: un token robado ya no basta para destruir la cuenta. Borra la cuenta y, por las claves foráneas en cascada, sus postulaciones, contactos, entrevistas e historial. El JWT deja de ser útil aunque no haya expirado.
+- El cambio de contraseña (`POST /me/password`) exige la contraseña actual y responde `403` en cuentas demo, para proteger la cuenta compartida de entrevistas; al cambiarla se incrementa la versión de token en la base de datos y todos los JWT anteriores responden `401`.
+- La idempotencia guarda solo el sha256 del cuerpo (nunca el cuerpo) junto a la llave; las versiones de documentos conservan el texto anterior de los documentos propios del usuario, con las 10 snapshots más recientes por documento.
+- El CSV exportado neutraliza las celdas que empiezan con `=`, `+`, `-`, `@`, `|` o `%` anteponiendo un apóstrofo, para que no se ejecuten como fórmulas al abrirlo en Excel o Sheets.
 - El registro está abierto: cualquiera puede crear una cuenta. Las cuentas de demo deben usar `@demo.postula.local` y se limpian con `npm run db:cleanup`; no guardes datos sensibles de terceros.
 - `requireAuth` comprueba que la cuenta siga existiendo. Un JWT de una cuenta borrada ya no sirve aunque no haya expirado: todas las rutas protegidas responden `401`.
 - Las escrituras autenticadas están limitadas a 200 por usuario cada 15 minutos; el resto de lecturas no consumen ese cupo.
@@ -1093,13 +1093,13 @@ La v1 sigue siendo un **tracker/CRM de postulaciones**. La expansión se hará d
 - Las consultas de postulaciones filtran por `user_id`; un recurso de otro usuario responde `404` para no revelar su existencia.
 - PostgreSQL local se publica solo en `127.0.0.1`, no en toda la red.
 - La conexión a Neon en producción usa TLS (`sslmode=require`).
-- `/auth` limita a 20 intentos por IP cada 15 minutos, `/public/stats` a 60 por minuto, las escrituras autenticadas a 200 por usuario cada 15 minutos y la API aplica cabeceras de Helmet.
+- `/auth` limita a 20 intentos por IP cada 15 minutos, `/public/stats` a 60 por minuto, `/ready` y `/health/ready` a 30 por minuto (hacen `SELECT 1` contra el pool), las escrituras autenticadas a 200 por usuario cada 15 minutos y la API aplica cabeceras de Helmet.
 - CORS usa una allowlist explícita (`CORS_ORIGINS`), nunca `*` con credenciales. Las peticiones sin `Origin` (curl, health checks) se permiten porque no hay navegador que las bloquee.
 - El seed demo está bloqueado en producción y contra hosts remotos; no existe una bandera para forzarlo. La limpieza demo exige `ALLOW_DEMO_CLEANUP=1` en producción y un host local en desarrollo.
 - La cuenta demo de entrevistas solo se genera y borra con el CLI del dueño en producción (`ALLOW_DEMO_ACCOUNT_SEED=1`, nunca en Render); las cuentas demo tienen topes de filas y de escrituras, y no pueden eliminarse por API (403).
 - Los logs de `pino` redactan `authorization`, `cookie` y `set-cookie`, y no registran cuerpos de petición.
 - La documentación (`/docs`, `/openapi.json`) es pública. La CSP se relaja solo en `/docs` para permitir los estilos y el script de arranque de Swagger UI; el resto de la API conserva la política estricta.
-- La importación por URL valida el esquema http/https sin credenciales, exige que el host resuelva solo a direcciones públicas (bloquea privadas, loopback, link-local —incluidos los metadatos `169.254.169.254`— y sufijos `.local`/`.internal`), revalida cada redirect, y aplica timeout de 8 segundos, tope de 512 KB y filtro `text/html` para reducir riesgos de SSRF. Queda una ventana mínima de DNS-rebinding entre la comprobación y la descarga, aceptada para este alcance.
+- La importación por URL valida el esquema http/https sin credenciales, exige que el host resuelva solo a direcciones públicas (bloquea privadas, loopback, link-local —incluidos los metadatos `169.254.169.254`—, las IPv6 con IPv4 privada embebida —6to4, Teredo, `::ffff:` y compatibles— y sufijos `.local`/`.internal`), revalida cada redirect, y aplica timeout de 8 segundos, tope de 512 KB y filtro `text/html` para reducir riesgos de SSRF. Queda una ventana mínima de DNS-rebinding entre la comprobación y la descarga, aceptada para este alcance.
 - La postulación asistida no almacena credenciales de portales ni envía solicitudes automáticamente; los borradores se generan con plantillas deterministas en el servidor (sin IA en esta versión) y la persona los revisa y envía por su cuenta.
 
 Si un secreto se filtra:

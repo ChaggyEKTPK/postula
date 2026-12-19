@@ -14,6 +14,16 @@ export function emptyToUndefined(value: unknown): unknown {
 }
 
 /**
+ * La cadena vacía enviada a un campo ANULABLE se trata como `null`
+ * (limpiar el campo): así un PATCH con `""` borra el valor en vez de
+ * guardar la cadena vacía o ignorar el cambio. Solo debe usarse en
+ * campos cuya columna admite NULL.
+ */
+export function emptyToNull(value: unknown): unknown {
+  return typeof value === 'string' && value.trim() === '' ? null : value;
+}
+
+/**
  * Fecha en formato ISO `YYYY-MM-DD`.
  *
  * Además del formato se comprueba que la fecha exista de verdad: `Date.parse`
