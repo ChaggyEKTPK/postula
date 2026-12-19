@@ -62,7 +62,7 @@ const corsOptions: CorsOptions = {
     callback(null, false);
   },
   methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
   // Permite al frontend leer el id de correlación de sus peticiones.
   exposedHeaders: ['X-Request-Id'],
   maxAge: 86_400,

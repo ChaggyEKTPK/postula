@@ -47,7 +47,7 @@ describe('CORS', () => {
       .set('Access-Control-Request-Method', 'PATCH')
       .set(
         'Access-Control-Request-Headers',
-        'Authorization,Content-Type',
+        'Authorization,Content-Type,Idempotency-Key',
       );
 
     expect(response.status).toBe(204);
@@ -57,6 +57,11 @@ describe('CORS', () => {
     expect(response.headers['access-control-allow-methods']).toContain('PATCH');
     expect(response.headers['access-control-allow-headers']).toContain(
       'Authorization',
+    );
+    // El cliente envía Idempotency-Key al crear postulaciones: sin este
+    // header permitido el navegador bloquea la petición real.
+    expect(response.headers['access-control-allow-headers']).toContain(
+      'Idempotency-Key',
     );
     expect(response.headers['access-control-expose-headers']).toContain(
       'X-Request-Id',

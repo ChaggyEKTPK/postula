@@ -30,7 +30,8 @@ export const modalidadSchema = z.enum(MODALIDADES);
 /** Unión derivada de la lista: una sola fuente de verdad para el tipo. */
 export type ApplicationEstado = (typeof ESTADOS)[number];
 
-const urlSchema = httpUrlSchema(2048);
+// `nullish`: PATCH puede limpiar la URL con null explícito (el cliente lo envía).
+const urlSchema = httpUrlSchema(2048, 'nullish');
 
 const salarioSchema = z
   .number()

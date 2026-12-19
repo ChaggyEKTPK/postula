@@ -218,6 +218,27 @@ describe('PATCH /applications/:id', () => {
     expect(actualizada.body.application.estado).toBe('guardada');
   });
 
+  it('limpia la URL con null explícito en PATCH', async () => {
+    const creada = await request(app)
+      .post('/applications')
+      .set(auth(tokenA))
+      .send({
+        empresa: 'Con URL',
+        puesto: 'Test',
+        url: 'https://jobs.example.com/puesto',
+      });
+
+    expect(creada.status).toBe(201);
+
+    const limpiada = await request(app)
+      .patch(`/applications/${creada.body.application.id}`)
+      .set(auth(tokenA))
+      .send({ url: null });
+
+    expect(limpiada.status).toBe(200);
+    expect(limpiada.body.application.url).toBeNull();
+  });
+
   it('responde 400 si un PATCH parcial rompe el rango de salario', async () => {
     const creada = await request(app)
       .post('/applications')
